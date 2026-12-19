@@ -212,6 +212,13 @@ export class DXFExporter {
       }
     }
 
+    if (drawing.planRooms?.length) {
+      const roomLayer = writer.layer('IFC-ROOMS', '#555555', 'DASHED');
+      for (const room of drawing.planRooms) {
+        for (const { start, end } of room.lines) writer.addLine(map(start), map(end), roomLayer);
+      }
+    }
+
     for (const extra of polylineLayers) {
       const layer = writer.layer(extra.name, extra.color, extra.dashed ? 'DASHED' : 'CONTINUOUS');
       extra.polylines.forEach((polyline, i) => writer.addPolyline(polyline.map(map), layer, extra.closed ?? true, extra.colors?.[i]));
