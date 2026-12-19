@@ -11,6 +11,11 @@ import { describe, expect, it } from 'vitest';
 const schemas = join(__dirname, '..', '..', 'codegen', 'schemas');
 
 describe('validator generation is deterministic and matches the checkout (#29)', () => {
+  it('exposes the workspace generate command used by CI and publishing', () => {
+    const manifest: unknown = JSON.parse(readFileSync(join(__dirname, '../../../package.json'), 'utf8'));
+    expect(manifest).toMatchObject({ scripts: { generate: expect.stringMatching(/\S/) } });
+  });
+
   it.each([
     ['IFC2X3_TC1.exp', 'ifc2x3'],
     ['IFC4_ADD2_TC1.exp', 'ifc4'],
