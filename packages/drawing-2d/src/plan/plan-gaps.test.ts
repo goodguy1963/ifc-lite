@@ -149,7 +149,7 @@ describe('goal 2: only drawable building elements reach the drawing', () => {
       spaces: { labels: new Map([[4, 'Living']]) },
     });
     expect(polygonsOf(drawing, 4)).toEqual([]);
-    expect(drawing.planSymbols?.filter((s) => s.kind === 'space').map((s) => s.entityId)).toEqual([4]);
+    expect(drawing.planRooms?.map((s) => s.entityId)).toEqual([4]);
     const label = drawing.planLabels?.find((l) => l.entityId === 4);
     expect(label?.text).toBe('Living');
     expect(label?.position.x).toBeCloseTo(2, 5);

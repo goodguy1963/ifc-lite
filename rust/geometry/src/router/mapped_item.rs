@@ -66,11 +66,14 @@ impl GeometryRouter {
     /// look the source up in the cache. A miss resolves the source's
     /// representation and items for the walk. The transform is resolved
     /// before the lookup, so a broken target is an error even on a hit.
+    /// `cached` false skips the lookup: the walk's source meshes differ from
+    /// the one the map alone keys.
     pub(crate) fn admit_mapped_occurrence(
         &self,
         item: &DecodedEntity,
         decoder: &mut EntityDecoder,
         budget: &mut LogicalBudget,
+        cached: bool,
     ) -> SourceResult<(u32, MappedOccurrence)> {
         // IfcMappedItem attributes:
         // 0: MappingSource (IfcRepresentationMap)
@@ -99,7 +102,7 @@ impl GeometryRouter {
         // lowered the way the caller's frame lowers it: no cache entry is
         // read or written there (see `publish_mapped_source`).
         let cached: Option<Arc<Mesh>> = match &self.shared_mapped_item_cache {
-            _ if self.in_cut_frame() => None,
+            _ if self.in_cut_frame() || !cached => None,
             Some(shared) => shared
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -255,7 +258,8 @@ impl GeometryRouter {
     /// sub-mesh's `local_transform` (keeping its canonical `rep_identity`), so
     /// occurrences sharing a map but differing by target collate under one
     /// template (GLB export #1443, the multi-item class Phase 2 leaves flat). #1623
-    pub(crate) fn bake_styled_mapping(&self, sub_meshes: &mut [crate::SubMesh], transform: &Matrix4<f64>) {
+    pub(crate) fn bake_styled_mapping<'s>(&self, sub_meshes: impl IntoIterator<Item = &'s mut crate::SubMesh>,
+        transform: &Matrix4<f64>) {
         let nontrivial_target = !transform.is_identity(1e-9);
         for sub in sub_meshes {
             self.transform_mesh_local(&mut sub.mesh, transform);

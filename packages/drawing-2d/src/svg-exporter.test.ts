@@ -12,6 +12,7 @@ import {
   DEFAULT_SECTION_CONFIG,
   type Drawing2D,
   type DrawingLine,
+  type Polygon2D,
   type SectionPlaneConfig,
 } from './types.js';
 import type { DxfUnderlay } from './dxf/types.js';
@@ -63,6 +64,47 @@ const underlay = (): DxfUnderlay => ({
       ],
     },
   ],
+});
+
+describe('SVGExporter cut polygon rings (#11467)', () => {
+  const outer = [{ x: 1, y: 1 }, { x: 5, y: 1 }, { x: 5, y: 4 }, { x: 1, y: 4 }];
+  const hole = [{ x: 2, y: 2 }, { x: 2, y: 3 }, { x: 3, y: 3 }, { x: 3, y: 2 }];
+  const hatch = (polygon: Polygon2D): string => {
+    const drawing = emptyDrawing();
+    drawing.cutPolygons = [{ polygon, ifcType: 'IfcWall', entityId: 7, modelIndex: 0, isCut: true }];
+    const svg = exportToSVG(drawing);
+    return /<g id="hatching"[^>]*>([\s\S]*?)<\/g>/.exec(svg)?.[1] ?? '';
+  };
+
+  it('emits neither fill nor hatch for a non-finite outer ring', () => {
+    expect(hatch({ outer, holes: [] })).toContain('data-entity-id="7"');
+    expect(hatch({ outer: [{ x: NaN, y: 1 }, ...outer.slice(1)], holes: [] }).trim()).toBe('');
+  });
+
+  it('does not render an orphan hole as a solid island', () => {
+    expect(hatch({ outer: [], holes: [hole] }).trim()).toBe('');
+  });
+
+  it('omits an invalid hole from both fill and hatch', () => {
+    const uncut = hatch({ outer, holes: [] });
+    expect(hatch({ outer, holes: [hole] })).not.toBe(uncut);
+    expect(hatch({ outer, holes: [[{ x: Infinity, y: 2 }, ...hole.slice(1)]] })).toBe(uncut);
+  });
+});
+
+describe('SVGExporter patterned cut fills are drawn once', () => {
+  const wall = [{ x: 1, y: 1 }, { x: 9, y: 1 }, { x: 9, y: 3 }, { x: 1, y: 3 }];
+  const hatchLayer = (): string => {
+    const drawing = emptyDrawing();
+    drawing.cutPolygons = [{ polygon: { outer: wall, holes: [] }, ifcType: 'IfcWall', entityId: 7, modelIndex: 0, isCut: true }];
+    return /<g id="hatching"[^>]*>([\s\S]*?)<\/g>/.exec(exportToSVG(drawing))?.[1] ?? '';
+  };
+
+  it('does not stack explicit hatch lines on a polygon already filled by a hatch pattern', () => {
+    const layer = hatchLayer();
+    expect(layer).toMatch(/fill="url\(#hatch-[a-z-]+\)"/);
+    expect(layer).not.toContain('<line');
+  });
 });
 
 describe('SVGExporter underlays', () => {
@@ -548,5 +590,47 @@ describe('SVG exporter: non-finite coordinates', () => {
     expect(svg).toContain('y1="178.500"');
     expect(svg).toContain('x2="210.000"');
     expect(svg).toContain('y2="148.500"');
+  });
+});
+
+describe('SVGExporter hidden lines are dashed (overhead band #979, #12617)', () => {
+  const lineTags = (svg: string): string[] =>
+    (svg.match(/<line [^]*?\/>/g) ?? []).filter((el) => el.includes('data-entity-id'));
+
+  const drawingWith = (category: DrawingLine['category'], visibility: DrawingLine['visibility'], ifcType = 'IfcBeam') => {
+    const drawing = emptyDrawing();
+    drawing.lines = [{
+      line: { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } },
+      category, visibility, entityId: 9, ifcType, modelIndex: 0, depth: 0,
+    }];
+    return drawing;
+  };
+  const exportWith = (...args: Parameters<typeof drawingWith>) => lineTags(exportToSVG(drawingWith(...args)))[0] ?? '';
+
+  it('draws an overhead projection line (visibility hidden) with the dashed hidden style, not the solid projection pen', () => {
+    // The projection-band stage emits above-cut edges as category 'projection'
+    // + visibility 'hidden', relying on "the existing hidden-line styling".
+    const tag = exportWith('projection', 'hidden');
+    expect(tag).toContain('stroke-dasharray="2 1"');
+    expect(tag).toContain('stroke="#666666"');
+    expect(tag).toContain('stroke-width="0.18"');
+  });
+
+  it('keeps a visible projection line solid at the projection weight', () => {
+    const tag = exportWith('projection', 'visible', 'IfcCovering');
+    expect(tag).not.toContain('stroke-dasharray');
+    expect(tag).toContain('stroke-width="0.25"');
+  });
+
+  it('draws a hidden cut line once, in the hidden layer, and not at all without hidden lines', () => {
+    const drawing = drawingWith('cut', 'hidden', 'IfcWall');
+    const shown = lineTags(exportToSVG(drawing));
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain('stroke-dasharray="2 1"');
+    expect(lineTags(exportToSVG(drawing, { showHiddenLines: false }))).toEqual([]);
+  });
+
+  it('keeps a visible per-type cut line at its cut weight', () => {
+    expect(exportWith('cut', 'visible', 'IfcWall')).toContain('stroke-width="0.7"');
   });
 });

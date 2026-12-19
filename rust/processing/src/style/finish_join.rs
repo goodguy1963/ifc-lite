@@ -9,6 +9,15 @@
 //! afterwards: the wasm batch, its instanced (IFNS) occurrences, and the
 //! server's JSON and Parquet transports. They all join here, once.
 //!
+//! TWO ENTRIES. The exact one, `finish_for_source`, takes the
+//! [`StyleSource`] production paired with the mesh when it chose the colour
+//! (#10698): a `Style(id)` mesh takes `id`'s finish, any other none. No colour
+//! is compared. Every in-repo consumer uses it. The colour-based one,
+//! `finish`/`finish_for_mesh`, is kept for callers that hold only a
+//! `MeshData`; it reconstructs the source by the rule below, with the blind
+//! spots that rule documents, and it cannot tell two occurrences of one
+//! shared item apart.
+//!
 //! THE RULE: a mesh's finish comes from the style its colour came from, never
 //! from another. So the join asks the colour walks themselves which styled
 //! item the colour was taken from (`crate::element`'s style-source walks), in
@@ -39,14 +48,26 @@
 
 use crate::prepass::{resolve_geometry_finishes, PrepassSpans, Span};
 use crate::style::{GeometryStyleInfo, SpecularMaterial};
-use crate::types::mesh::{InstanceRecord, MeshData};
+use crate::element::{BooleanOperandStyles, StyleSource};
+use crate::types::mesh::MeshData;
 use ifc_lite_core::{EntityDecoder, EntityIndex, EntityScanner, IfcType};
 use rustc_hash::FxHashMap;
 
-/// Element id → its element-level style-source candidates, in colour order.
-type ElementSources = FxHashMap<u32, Vec<u32>>;
+/// The exact join: the finish `source`'s styled item authors, if the colour
+/// came from a styled item and that style authors one (a fill-only style
+/// authors none).
+fn finish_of_source(source: StyleSource, finishes: &FxHashMap<u32, SpecularMaterial>) -> Option<SpecularMaterial> {
+    finishes.get(&source.style()?).copied().filter(|f| f.metallic.is_some() || f.roughness.is_some())
+}
 
-/// The join itself (see the module doc for the rule). `element_sources`
+#[derive(Default)]
+struct StyleSources {
+    /// Element id → its element-level style-source candidates, in colour order.
+    elements: FxHashMap<u32, Vec<u32>>,
+    operands: BooleanOperandStyles,
+}
+
+/// The join itself (see the module doc for the rule). `sources.elements`
 /// memoises step 2 per element: a type product or a multi-part product has
 /// many meshes and one set of candidates.
 fn join_finish(
@@ -55,7 +76,7 @@ fn join_finish(
     color: [f32; 4],
     style_color: &dyn Fn(u32) -> Option<[f32; 4]>,
     finishes: &FxHashMap<u32, SpecularMaterial>,
-    element_sources: &mut ElementSources,
+    sources: &mut StyleSources,
     decoder: &mut EntityDecoder,
 ) -> Option<SpecularMaterial> {
     if finishes.is_empty() {
@@ -69,11 +90,11 @@ fn join_finish(
             .filter(|f| f.metallic.is_some() || f.roughness.is_some())
     };
     if let Some(item) = geometry_item_id {
-        if let Some(source) = crate::element::find_geometry_item_style_source(item, &has_style, decoder) {
+        if let Some(source) = crate::element::find_geometry_item_style_source(item, &has_style, Some(&sources.operands), decoder) {
             return finish_of(source);
         }
     }
-    let candidates = element_sources
+    let candidates = sources.elements
         .entry(express_id)
         .or_insert_with(|| element_style_sources(express_id, &has_style, decoder));
     candidates
@@ -116,7 +137,7 @@ fn element_style_sources(
 pub struct MeshFinishJoin<'a> {
     finishes: &'a FxHashMap<u32, SpecularMaterial>,
     style_color: Box<dyn Fn(u32) -> Option<[f32; 4]> + 'a>,
-    element_sources: ElementSources,
+    sources: StyleSources,
 }
 
 impl<'a> MeshFinishJoin<'a> {
@@ -126,7 +147,7 @@ impl<'a> MeshFinishJoin<'a> {
         finishes: &'a FxHashMap<u32, SpecularMaterial>,
         style_color: impl Fn(u32) -> Option<[f32; 4]> + 'a,
     ) -> Self {
-        Self { finishes, style_color: Box::new(style_color), element_sources: ElementSources::default() }
+        Self { finishes, style_color: Box::new(style_color), sources: StyleSources::default() }
     }
 
     /// The finish of the mesh (or instanced occurrence) with this element,
@@ -144,7 +165,7 @@ impl<'a> MeshFinishJoin<'a> {
             color,
             &*self.style_color,
             self.finishes,
-            &mut self.element_sources,
+            &mut self.sources,
             decoder,
         )
     }
@@ -152,6 +173,12 @@ impl<'a> MeshFinishJoin<'a> {
     /// [`Self::finish`] for a produced mesh.
     pub fn finish_for_mesh(&mut self, mesh: &MeshData, decoder: &mut EntityDecoder) -> Option<SpecularMaterial> {
         self.finish(mesh.express_id, mesh.geometry_item_id, mesh.color, decoder)
+    }
+
+    /// The finish of a mesh or occurrence whose colour came from `source`
+    /// (from production, paired with the mesh): exact, no colour compared.
+    pub fn finish_for_source(&self, source: StyleSource) -> Option<SpecularMaterial> {
+        finish_of_source(source, self.finishes)
     }
 }
 
@@ -165,7 +192,7 @@ pub struct ModelFinishes<'c> {
     decoder: EntityDecoder<'c>,
     geometry_styles: FxHashMap<u32, GeometryStyleInfo>,
     finishes: FxHashMap<u32, SpecularMaterial>,
-    element_sources: ElementSources,
+    sources: StyleSources,
 }
 
 impl<'c> ModelFinishes<'c> {
@@ -208,7 +235,7 @@ impl<'c> ModelFinishes<'c> {
                 &mut Vec::new(),
             );
         }
-        Self { decoder, geometry_styles, finishes, element_sources: ElementSources::default() }
+        Self { decoder, geometry_styles, finishes, sources: StyleSources::default() }
     }
 
     /// Whether the file authors no finish at all (every join is then `None`).
@@ -216,13 +243,15 @@ impl<'c> ModelFinishes<'c> {
         self.finishes.is_empty()
     }
 
+    /// The finish of a mesh or occurrence whose colour came from `source`
+    /// (from production, paired with the mesh): exact, no colour compared.
+    pub fn finish_for_source(&self, source: StyleSource) -> Option<SpecularMaterial> {
+        finish_of_source(source, &self.finishes)
+    }
+
     /// The finish `mesh` carries, by the module's rule.
     pub fn finish_for_mesh(&mut self, mesh: &MeshData) -> Option<SpecularMaterial> {
         self.finish_for_item(mesh.express_id, mesh.geometry_item_id, mesh.color)
-    }
-
-    pub(crate) fn finish_for_instance(&mut self, instance: &InstanceRecord) -> Option<SpecularMaterial> {
-        self.finish_for_item(instance.express_id, instance.geometry_item_id, instance.color)
     }
 
     fn finish_for_item(
@@ -238,7 +267,7 @@ impl<'c> ModelFinishes<'c> {
             color,
             &|id| styles.get(&id).map(|s| s.color),
             &self.finishes,
-            &mut self.element_sources,
+            &mut self.sources,
             &mut self.decoder,
         )
     }

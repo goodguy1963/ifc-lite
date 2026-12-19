@@ -2,9 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import { drawDxfUnderlaysScreenSpace } from './drawing-underlays';
+import { drawAnnotationTexts, drawDxfUnderlaysScreenSpace } from './drawing-underlays';
 import { drawReferenceImages } from './drawing-reference-images';
 import { useReferenceImagesForDrawing } from '@/hooks/useReferenceImagesForDrawing';
+import { titleBlockWithEffectiveScale } from '@/hooks/titleBlockScaleField';
 import React, { useRef, useState, useEffect } from 'react';
 import {
   GraphicOverrideEngine,
@@ -15,7 +16,7 @@ import {
 import type { DrawingLine2D } from '@ifc-lite/renderer';
 import { formatDistance } from './tools/formatDistance';
 import { formatArea, computePolygonCentroid } from './tools/computePolygonArea';
-import { drawCloudOnCanvas } from './tools/cloudPathGenerator';
+import { cloudArcRadius, drawCloudOnCanvas } from './tools/cloudPathGenerator';
 import type { PolygonArea2DResult, TextAnnotation2D, CloudAnnotation2D, Annotation2DTool, Point2D, SelectedAnnotation2D } from '@/store/slices/drawing2DSlice';
 import type { DxfUnderlayRenderData } from '@/hooks/useDxfUnderlay';
 import type { AnnotationFill2D, AnnotationText2D } from '@/hooks/useSymbolicAnnotations';
@@ -39,23 +40,6 @@ function rgbaToCss(c: readonly [number, number, number, number]): string {
   const g = Math.round(Math.max(0, Math.min(1, c[1])) * 255);
   const b = Math.round(Math.max(0, Math.min(1, c[2])) * 255);
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, c[3]))})`;
-}
-
-/**
- * Map IFC `BoxAlignment` to canvas2d `textAlign` + `textBaseline`. Mirrors
- * the renderer's `parseBoxAlignment` semantics so the 2D overlay anchors
- * text the same way the 3D pipeline does. Unknown / empty strings default
- * to bottom-left (IFC4 IfcTextLiteralWithExtent default).
- */
-function alignmentToCanvas(s: string): { align: CanvasTextAlign; baseline: CanvasTextBaseline } {
-  const norm = (s ?? '').toLowerCase().trim();
-  let align: CanvasTextAlign = 'left';
-  let baseline: CanvasTextBaseline = 'alphabetic';
-  if (norm.includes('right')) align = 'right';
-  else if (norm.includes('center')) align = 'center';
-  if (norm.includes('top')) baseline = 'top';
-  else if (norm.includes('middle') || (norm.includes('center') && !norm.includes('center-'))) baseline = 'middle';
-  return { align, baseline };
 }
 
 /**
@@ -135,36 +119,7 @@ function drawIfcAnnotationsScreenSpace(
     ctx.stroke();
   }
 
-  if (texts && texts.length > 0) {
-    for (const t of texts) {
-      if (!t.content) continue;
-      const anchor = modelToScreen(t.x, t.y);
-      // Recover baseline direction in SCREEN space. modelToScreen may flip
-      // axes (e.g. direct-mode flips Y), so atan2(dirY, dirX) on raw model
-      // dirs would draw the text mirrored on those axes.
-      const baselineEnd = modelToScreen(t.x + t.dirX, t.y + t.dirY);
-      const sx = baselineEnd.x - anchor.x;
-      const sy = baselineEnd.y - anchor.y;
-      const angle = Math.abs(sx) + Math.abs(sy) > 1e-6 ? Math.atan2(sy, sx) : 0;
-
-      const fontPx = t.targetPx && t.targetPx > 0 ? t.targetPx : worldHeightToScreenPx(t.height);
-      const { align, baseline } = alignmentToCanvas(t.alignment);
-      // Multi-line literals stack downward in world Y in 3D. In 2D screen
-      // space the equivalent is `+ fontPx` per line below the anchor along
-      // the baseline-perpendicular (handled by the canvas rotate below).
-      const lineOffsetPx = (t.lineYOffset ?? 0) * (fontPx / Math.max(1e-6, t.height));
-
-      ctx.save();
-      ctx.fillStyle = t.color ? rgbaToCss(t.color) : '#000000';
-      ctx.font = `${fontPx}px system-ui, sans-serif`;
-      ctx.textAlign = align;
-      ctx.textBaseline = baseline;
-      ctx.translate(anchor.x, anchor.y);
-      ctx.rotate(angle);
-      ctx.fillText(t.content, 0, lineOffsetPx);
-      ctx.restore();
-    }
-  }
+  drawAnnotationTexts(ctx, texts, modelToScreen, worldHeightToScreenPx);
 }
 
 const CANVAS_STYLE = { imageRendering: 'crisp-edges' as const };
@@ -332,10 +287,45 @@ export function Drawing2DCanvas({
     if (sheetEnabled && activeSheet) {
       const paper = activeSheet.paper;
       const frame = activeSheet.frame;
-      const titleBlock = activeSheet.titleBlock;
       const viewport = activeSheet.viewportBounds;
       const scaleBar = activeSheet.scaleBar;
       const northArrow = activeSheet.northArrow;
+      const drawingBounds = {
+        minX: drawing.bounds.min.x,
+        minY: drawing.bounds.min.y,
+        maxX: drawing.bounds.max.x,
+        maxY: drawing.bounds.max.y,
+      };
+
+      // Flips, cache read and the axis-corrected transform all come from the
+      // ONE resolver the print/export path also calls (`resolveSheetTransform`)
+      // — so preview and print cannot derive any of the three separately.
+      // The cached entry is validated against the CURRENT sheet's own
+      // geometry key AND the current section axis inside the resolver (the
+      // transform carries the axis's flips), not trusted because it's present:
+      // `useViewControls`'s effect that nulls this ref on a geometry change
+      // runs in the SAME commit as this drawing effect, but as the PARENT
+      // hook its effect commits AFTER this (child) effect — so on the very
+      // render the sheet's geometry changes, a stale (still non-null) cached
+      // entry would otherwise be reused for one frame, and nothing forces a
+      // second draw to correct it (PR #2853 review).
+      const resolved = resolveSheetTransform({
+        sheet: activeSheet,
+        drawingBounds,
+        axis: sectionAxis,
+        isPinned: Boolean(isPinned),
+        cached: cachedSheetTransformRef?.current,
+      });
+      const { flipX, flipY } = resolved;
+      const drawingTransform = resolved.transform;
+
+      // The PREVIEW owns the cache: it is the only path that writes. Export reads through
+      // the same resolver but never writes, so printing can never perturb the placement on screen.
+      if (!resolved.fromCache && cachedSheetTransformRef) {
+        cachedSheetTransformRef.current = { ...drawingTransform, key: resolved.key };
+      }
+      // The title block states the placed scale, as the export prints it (#11581).
+      const titleBlock = titleBlockWithEffectiveScale(activeSheet.titleBlock, activeSheet.scale.factor, drawingTransform.scaleFactor);
 
       // Helper: convert sheet mm to screen pixels
       const mmToScreen = (mm: number) => mm * transform.scale;
@@ -579,43 +569,6 @@ export function Drawing2DCanvas({
       sheetViewportClip = sheetViewportScreenRect(viewport, transform);
       ctx.rect(...sheetViewportClip);
       ctx.clip();
-
-      // Calculate drawing transform to fit in viewport
-      const drawingBounds = {
-        minX: drawing.bounds.min.x,
-        minY: drawing.bounds.min.y,
-        maxX: drawing.bounds.max.x,
-        maxY: drawing.bounds.max.y,
-      };
-
-      // Flips, cache read and the axis-corrected transform all come from the
-      // ONE resolver the print/export path also calls (`resolveSheetTransform`)
-      // — so preview and print cannot derive any of the three separately.
-      // The cached entry is validated against the CURRENT sheet's own
-      // geometry key AND the current section axis inside the resolver (the
-      // transform carries the axis's flips), not trusted because it's present:
-      // `useViewControls`'s effect that nulls this ref on a geometry change
-      // runs in the SAME commit as this drawing effect, but as the PARENT
-      // hook its effect commits AFTER this (child) effect — so on the very
-      // render the sheet's geometry changes, a stale (still non-null) cached
-      // entry would otherwise be reused for one frame, and nothing forces a
-      // second draw to correct it (PR #2853 review).
-      const resolved = resolveSheetTransform({
-        sheet: activeSheet,
-        drawingBounds,
-        axis: sectionAxis,
-        isPinned: Boolean(isPinned),
-        cached: cachedSheetTransformRef?.current,
-      });
-      const { flipX, flipY } = resolved;
-      const drawingTransform = resolved.transform;
-
-      // The PREVIEW owns the cache: it is the only path that writes. Export
-      // reads through the same resolver but never writes, so printing can
-      // never perturb the placement on screen.
-      if (!resolved.fromCache && cachedSheetTransformRef) {
-        cachedSheetTransformRef.current = { ...drawingTransform, key: resolved.key };
-      }
 
       // Apply combined transform: sheet mm -> screen, then drawing coords -> sheet mm
       // Drawing coord (meters) * scaleFactor = sheet mm, + translateX/Y
@@ -1408,10 +1361,7 @@ export function Drawing2DCanvas({
       const p1 = cloud.points[0];
       const p2 = cloud.points[1];
 
-      // Determine arc radius based on rectangle size (in drawing coords)
-      const rectW = Math.abs(p2.x - p1.x);
-      const rectH = Math.abs(p2.y - p1.y);
-      const arcRadius = Math.min(rectW, rectH) * 0.15 || 0.2;
+      const arcRadius = cloudArcRadius(p1, p2);
 
       // Draw cloud fill
       ctx.globalAlpha = 0.05;

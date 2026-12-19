@@ -8,6 +8,7 @@ import { DEFAULT_HEADER, guid, type Records } from './base-model.js';
 
 export interface Mutation {
   name: string;
+  release?: 'IFC4' | 'IFC4X3';
   /** The rule (or schema check) the defect targets, in report notation. */
   targets: string;
   apply(r: Records): void | { header: typeof DEFAULT_HEADER };
@@ -43,6 +44,7 @@ export const MUTATIONS: Mutation[] = [
   { name: 'direction-zero', targets: 'IfcDirection.MagnitudeGreaterZero', apply: (r) => edit(r, 32, '(1.,0.)', '(0.,0.)') },
   { name: 'point-one-coordinate', targets: 'IfcCartesianPoint.CP2Dor3D', apply: (r) => edit(r, 55, '(0.5,0.1)', '(0.5)') },
   { name: 'extrusion-in-profile-plane', targets: 'IfcExtrudedAreaSolid.ValidExtrusionDirection', apply: (r) => edit(r, 35, '#14,#12,3.', '#14,#13,3.') },
+  { name: 'rectangle-zero-dimensions', release: 'IFC4', targets: 'IfcPositiveLengthMeasure.WR1', apply: (r) => edit(r, 34, '5.,0.2', '0.,0.') },
   { name: 'rectangle-zero-width', targets: 'IfcPositiveLengthMeasure.WR1', apply: (r) => edit(r, 34, '5.,0.2', '5.,0.') },
   { name: 'shape-without-type', targets: 'IfcShapeRepresentation.HasRepresentationType', apply: (r) => edit(r, 85, "'SweptSolid'", '$') },
   { name: 'shape-wrong-type', targets: 'IfcShapeRepresentation.CorrectItemsForType', apply: (r) => edit(r, 85, "'SweptSolid'", "'Brep'") },
@@ -94,7 +96,7 @@ export const MUTATIONS: Mutation[] = [
   { name: 'wall-contained-twice', targets: 'inverse-cardinality', apply: (r) => { r.set(next(r), `IFCRELCONTAINEDINSPATIALSTRUCTURE(${guid()},#5,$,$,(#42),#101)`); } },
   { name: 'defines-by-properties-on-type', targets: 'IfcRelDefinesByProperties.NoRelatedTypeObject', apply: (r) => edit(r, 133, '(#42)', '(#42,#48)') },
   { name: 'duplicate-globalid', targets: 'IfcRoot.UR1', apply: (r) => edit(r, 60, /^IFCWALLSTANDARDCASE\('[^']*'/, `IFCWALLSTANDARDCASE(${/^IFCWALL\(('[^']*')/.exec(r.get(42)!)![1]}`) },
-  { name: 'globalid-invalid-characters', targets: 'guid-format', apply: (r) => edit(r, 42, /^IFCWALL\('[^']*'/, "IFCWALL('9!invalid-guid-chars!!x'") },
+  { name: 'globalid-invalid-characters', targets: 'guid-format', apply: (r) => edit(r, 42, /^IFCWALL\('[^']*'/, "IFCWALL('1!invalid-guid-chars!!'") },
   { name: 'wall-missing-globalid', targets: 'not-optional', apply: (r) => edit(r, 42, /^IFCWALL\('[^']*'/, 'IFCWALL($') },
   { name: 'wall-name-integer', targets: 'invalid-type', apply: (r) => edit(r, 42, "'Wall A'", '42') },
   { name: 'wall-placement-wrong-entity', targets: 'invalid-type', apply: (r) => edit(r, 42, '#30,#41', '#11,#41') },

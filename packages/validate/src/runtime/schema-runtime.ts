@@ -5,7 +5,7 @@
 /** Resolves the emitted schema tables into lookups the validator runs on. */
 
 import type {
-  AttributeMeta, CompiledRule, CompiledRules, DerivedFn, EntityMeta, EntityRuleFn, InverseMeta, SchemaMeta, TypeMeta, TypeRuleFn,
+  AttributeMeta, CompiledRule, CompiledRules, DerivedFn, EntityMeta, EntityRuleFn, InverseMeta, SchemaMeta, TypeMeta, TypeRef, TypeRuleFn,
 } from './schema-meta.js';
 
 export interface ResolvedAttribute extends AttributeMeta {
@@ -26,11 +26,11 @@ export interface ResolvedEntityRule {
 
 export class ResolvedEntity {
   readonly upper: string;
-  supertype?: ResolvedEntity;
+  readonly supertypes: ResolvedEntity[] = [];
   readonly subtypes: ResolvedEntity[] = [];
   chain: ResolvedEntity[] = [];
   attributes: ResolvedAttribute[] = [];
-  inverses: InverseMeta[] = [];
+  inverses: Array<InverseMeta & { declaredBy: string }> = [];
   rules: ResolvedEntityRule[] = [];
   readonly slots = new Map<string, AttributeSlot>();
   readonly ancestors = new Set<string>();
@@ -45,6 +45,10 @@ export class ResolvedEntity {
     return this.meta.name;
   }
 
+  slot(name: string, group?: string): AttributeSlot | undefined {
+    return (group && this.slots.get(`${group}.${name}`)) || this.slots.get(name);
+  }
+
   isA(upperName: string): boolean {
     return this.ancestors.has(upperName);
   }
@@ -53,9 +57,12 @@ export class ResolvedEntity {
   descendants(): ResolvedEntity[] {
     if (!this.descendantCache) {
       const out: ResolvedEntity[] = [];
+      const seen = new Set<ResolvedEntity>();
       const stack: ResolvedEntity[] = [this];
       while (stack.length) {
         const e = stack.pop()!;
+        if (seen.has(e)) continue;
+        seen.add(e);
         out.push(e);
         stack.push(...e.subtypes);
       }
@@ -68,6 +75,19 @@ export class ResolvedEntity {
 export interface ResolvedTypeRule {
   declaredBy: string;
   rule: CompiledRule<TypeRuleFn>;
+}
+
+export function underlyingType(schema: Pick<SchemaRuntime, 'type'>, type: TypeRef | undefined): TypeRef | undefined {
+  const seen = new Set<string>();
+  while (type?.k === 'named') {
+    const name = type.name.toUpperCase();
+    if (seen.has(name)) return undefined;
+    seen.add(name);
+    const decl = schema.type(name);
+    if (decl?.kind !== 'defined') break;
+    type = decl.underlying;
+  }
+  return type;
 }
 
 export class SchemaRuntime {
@@ -87,14 +107,15 @@ export class SchemaRuntime {
     for (const t of meta.types) this.types.set(t.name.toUpperCase(), t);
     for (const e of meta.entities) this.entities.set(e.name.toUpperCase(), new ResolvedEntity(e));
     for (const e of this.entities.values()) {
-      const parent = e.meta.supertype ? this.entities.get(e.meta.supertype.toUpperCase()) : undefined;
-      if (parent) {
-        e.supertype = parent;
+      for (const name of e.meta.supertypes ?? (e.meta.supertype ? [e.meta.supertype] : [])) {
+        const parent = this.entity(name);
+        if (!parent) continue;
+        e.supertypes.push(parent);
         parent.subtypes.push(e);
       }
     }
     for (const e of this.entities.values()) this.resolveEntity(e);
-    for (const t of meta.types) if (t.kind === 'defined') this.typeRules.set(t.name.toUpperCase(), this.collectTypeRules(t.name));
+    for (const t of meta.types) this.typeRules.set(t.name.toUpperCase(), this.collectTypeRules(t.name));
   }
 
   entity(name: string): ResolvedEntity | undefined {
@@ -103,6 +124,15 @@ export class SchemaRuntime {
 
   type(name: string): TypeMeta | undefined {
     return this.types.get(name.toUpperCase());
+  }
+
+  underlyingType(type: TypeRef | undefined): TypeRef | undefined {
+    return underlyingType(this, type);
+  }
+
+  aggregateType(type: TypeRef | undefined): Extract<TypeRef, { k: 'aggregate' }> | undefined {
+    const underlying = this.underlyingType(type);
+    return underlying?.k === 'aggregate' ? underlying : undefined;
   }
 
   /** Canonical spelling of an entity or type name, as declared. */
@@ -139,10 +169,10 @@ export class SchemaRuntime {
     const out: ResolvedTypeRule[] = [];
     const seen = new Set<string>();
     let current: TypeMeta | undefined = this.type(name);
-    while (current && current.kind === 'defined' && !seen.has(current.name)) {
+    while (current && !seen.has(current.name)) {
       seen.add(current.name);
       for (const rule of this.rules.type[current.name] ?? []) out.push({ declaredBy: current.name, rule });
-      current = current.underlying.k === 'named' ? this.type(current.underlying.name) : undefined;
+      current = current.kind === 'defined' && current.underlying.k === 'named' ? this.type(current.underlying.name) : undefined;
     }
     return out;
   }
@@ -150,40 +180,71 @@ export class SchemaRuntime {
   private resolveEntity(e: ResolvedEntity): void {
     const chain: ResolvedEntity[] = [];
     const seen = new Set<string>();
-    for (let c: ResolvedEntity | undefined = e; c && !seen.has(c.upper); c = c.supertype) {
-      seen.add(c.upper);
-      chain.unshift(c);
-    }
+    const visit = (level: ResolvedEntity) => {
+      if (seen.has(level.upper)) return;
+      seen.add(level.upper);
+      for (const parent of level.supertypes) visit(parent);
+      chain.push(level);
+    };
+    visit(e);
     e.chain = chain;
-    const derivedHere = new Set<string>();
-    const retyped = new Map<string, AttributeMeta>();
-    for (const level of chain) {
-      for (const name of level.meta.derivedRedeclarations ?? []) derivedHere.add(name.toUpperCase());
-      for (const [name, attr] of Object.entries(level.meta.retyped ?? {})) retyped.set(name.toUpperCase(), attr);
-    }
+    // Origins identify physical roles. Each group keeps its own view of inherited names and aliases.
+    const groups = new Map<string, Map<string, string>>();
+    type Role = Exclude<AttributeSlot, { k: 'inverse' }> | { k: 'inverse'; inverse: InverseMeta & { declaredBy: string } };
+    const roles = new Map<string, Role>();
     for (const level of chain) {
       e.ancestors.add(level.upper);
+      const visible = new Map<string, string>();
+      for (const parent of level.supertypes) {
+        for (const [name, origin] of groups.get(parent.upper)!) visible.set(name, origin);
+      }
+      const originOf = (name: string, inherited?: string): string => {
+        const target = level.meta.redeclares?.[name];
+        if (target) {
+          const [group, attribute] = target.toUpperCase().split('.');
+          return groups.get(group)?.get(attribute) ?? target.toUpperCase();
+        }
+        // Older generated tables recorded the inherited name alone.
+        return (inherited && visible.get(inherited.toUpperCase())) || `${level.upper}.${name.toUpperCase()}`;
+      };
       for (const attr of level.meta.attributes) {
-        const upper = attr.name.toUpperCase();
-        const narrowed = retyped.get(upper);
-        const resolved: ResolvedAttribute = {
-          ...(narrowed ?? attr), name: attr.name, declaredBy: level.name, derived: derivedHere.has(upper),
-        };
-        e.slots.set(upper, { k: 'explicit', index: e.attributes.length, attribute: resolved });
-        e.attributes.push(resolved);
+        const origin = originOf(attr.name);
+        const attribute = { ...attr, declaredBy: level.name, derived: false };
+        roles.set(origin, { k: 'explicit', index: e.attributes.length, attribute });
+        visible.set(attr.name.toUpperCase(), origin);
+        e.attributes.push(attribute);
+      }
+      for (const [previous, attr] of Object.entries(level.meta.retyped ?? {})) {
+        const origin = originOf(attr.name, previous);
+        const slot = roles.get(origin);
+        if (slot?.k !== 'explicit') continue;
+        Object.assign(slot.attribute, attr);
+        visible.set(attr.name.toUpperCase(), origin);
       }
       for (const inv of level.meta.inverse ?? []) {
-        e.inverses = e.inverses.filter((x) => x.name.toUpperCase() !== inv.name.toUpperCase());
-        e.inverses.push(inv);
-        e.slots.set(inv.name.toUpperCase(), { k: 'inverse', inverse: inv });
+        const origin = originOf(inv.name, inv.name);
+        roles.set(origin, { k: 'inverse', inverse: { ...inv, declaredBy: level.name } });
+        visible.set(inv.name.toUpperCase(), origin);
       }
+      const redeclared = level.meta.derivedRedeclarations ?? [];
+      for (const name of [...(level.meta.derived ?? []), ...redeclared]) {
+        const origin = originOf(name, redeclared.includes(name) ? name : undefined);
+        const previous = roles.get(origin);
+        if (previous?.k === 'explicit') previous.attribute.derived = true;
+        roles.set(origin, { k: 'derived', fn: this.rules.derived[`${level.name}.${name}`], owner: level.name });
+        visible.set(name.toUpperCase(), origin);
+      }
+      groups.set(level.upper, visible);
       for (const rule of this.rules.entity[level.name] ?? []) e.rules.push({ declaredBy: level.name, rule });
     }
-    for (const level of chain) {
-      for (const name of [...(level.meta.derived ?? []), ...(level.meta.derivedRedeclarations ?? [])]) {
-        e.slots.set(name.toUpperCase(), { k: 'derived', fn: this.rules.derived[`${level.name}.${name}`], owner: level.name });
+    const visible = groups.get(e.upper)!;
+    for (const [name, origin] of visible) e.slots.set(name, roles.get(origin)!);
+    for (const [group, names] of groups) {
+      for (const [name, origin] of names) {
+        if (visible.get(name) !== origin) e.slots.set(`${group}.${name}`, roles.get(origin)!);
       }
     }
+    for (const slot of roles.values()) if (slot.k === 'inverse') e.inverses.push(slot.inverse);
     e.typeofNames = chain.map((c) => `${this.typePrefix}.${c.upper}`);
   }
 }

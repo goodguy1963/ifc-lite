@@ -42,16 +42,16 @@ export function generateValidators(expressSource: string, options: ValidatorGene
   const runtimeImport = options.runtimeImport ?? '@ifc-lite/validate/runtime';
   const zodImport = options.zodImport ?? 'zod';
   const index = new SchemaIndex(parseExpressRules(expressSource));
-  index.detectTypePrefix(expressSource);
   const header = HEADER(index.schema.name);
+  const schema = emitSchemaMeta(index, header, runtimeImport);
   const rules = compileRules(index, header, runtimeImport);
   const coverage: ValidatorCoverage = { schema: index.schema.name, counts: rules.counts, unsupported: rules.unsupported };
   const files: Record<string, string> = {
-    'schema.ts': emitSchemaMeta(index, header, runtimeImport),
+    'schema.ts': schema,
     'rules.ts': rules.source,
     'zod.ts': emitZodSchemas(index, header, runtimeImport, zodImport),
     'index.ts': `${header}
-import { SchemaRuntime } from '${runtimeImport}';
+import { SchemaRuntime } from ${JSON.stringify(runtimeImport)};
 import { META } from './schema.js';
 import { RULES } from './rules.js';
 

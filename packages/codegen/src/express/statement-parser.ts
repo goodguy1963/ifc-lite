@@ -45,7 +45,7 @@ export function parseTypeSpec(s: TokenStream): TypeSpec {
       const width = parseExpression(s);
       s.expectOp(')');
       const fixed = s.acceptKeyword('FIXED');
-      return { k: 'simple', name: word, width, fixed };
+      return { k: 'simple', name: word, width, fixed, spelling: s.sliceFrom(t.start, true) };
     }
     return { k: 'simple', name: word };
   }
@@ -53,6 +53,8 @@ export function parseTypeSpec(s: TokenStream): TypeSpec {
     s.next();
     let low: Expr | undefined;
     let high: Expr | undefined;
+    // AGGREGATE : T OF ... ties a generic aggregate to its type label; like GENERIC's, it is not kept.
+    if (word === 'AGGREGATE' && s.acceptOp(':')) s.expectIdentifier();
     if (s.acceptOp('[')) {
       low = parseExpression(s);
       s.expectOp(':');
@@ -62,7 +64,8 @@ export function parseTypeSpec(s: TokenStream): TypeSpec {
     s.expectKeyword('OF');
     const optional = s.acceptKeyword('OPTIONAL');
     const unique = s.acceptKeyword('UNIQUE');
-    return { k: 'aggregate', kind: word, low, high, optional, unique, of: parseTypeSpec(s) };
+    const of = parseTypeSpec(s);
+    return { k: 'aggregate', kind: word, low, high, optional, unique, of, spelling: s.sliceFrom(t.start, true) };
   }
   const extensible = s.acceptKeyword('EXTENSIBLE');
   if (extensible) s.acceptKeyword('GENERIC_ENTITY');
@@ -106,10 +109,10 @@ function parseIf(s: TokenStream): Stmt {
   const cond = parseExpression(s);
   s.expectKeyword('THEN');
   const thenBody = parseStatements(s, ['ELSE', 'END_IF']);
-  const otherwise = s.acceptKeyword('ELSE') ? parseStatements(s, ['END_IF']) : undefined;
+  const elseBody = s.acceptKeyword('ELSE') ? parseStatements(s, ['END_IF']) : undefined;
   s.expectKeyword('END_IF');
   s.expectOp(';');
-  return otherwise ? { k: 'if', cond, thenBody, elseBody: otherwise } : { k: 'if', cond, thenBody };
+  return elseBody ? { k: 'if', cond, thenBody, elseBody } : { k: 'if', cond, thenBody };
 }
 
 function parseCase(s: TokenStream): Stmt {
@@ -121,7 +124,8 @@ function parseCase(s: TokenStream): Stmt {
     if (s.acceptKeyword('OTHERWISE')) {
       s.expectOp(':');
       otherwise = parseStatement(s);
-      continue;
+      s.expectKeyword('END_CASE');
+      break;
     }
     const labels = [parseExpression(s)];
     while (s.acceptOp(',')) labels.push(parseExpression(s));
@@ -185,8 +189,7 @@ function parseStatement(s: TokenStream): Stmt {
     s.expectOp(';');
     return { k: 'assign', target, value };
   }
+  if (target.k !== 'call' && target.k !== 'id') s.fail('expected assignment or procedure call');
   s.expectOp(';');
-  if (target.k === 'call') return { k: 'procedure', name: target.name, args: target.args };
-  if (target.k === 'id') return { k: 'procedure', name: target.name, args: [] };
-  return s.fail('expected assignment or procedure call');
+  return { k: 'procedure', name: target.name, args: target.k === 'call' ? target.args : [] };
 }

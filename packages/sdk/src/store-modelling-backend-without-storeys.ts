@@ -55,13 +55,13 @@ import {
   addStairToStore,
   addSpiralStairToStore,
   addRailingToStore,
-  resolveSpatialAnchor,
   type StairInStoreParams,
   type SpiralStairInStoreParams,
   type RailingInStoreParams,
   removeStairInStore,
   replaceElementInStore,
 } from '@ifc-lite/create';
+import { seededSpatialAnchor } from './seeded-anchor.js';
 import type { CostStoreModelResolution } from './cost-store-backend.js';
 import type { ModellingStoreBackendMethodsWithoutStoreys } from './store-modelling-types.js';
 import type { EntityRef } from './types.js';
@@ -79,7 +79,7 @@ export type ModellingStoreModelResolver = (modelId?: string) => CostStoreModelRe
  */
 export function createModellingStoreBackendWithoutStoreys(resolve: ModellingStoreModelResolver): ModellingStoreBackendMethodsWithoutStoreys {
   const ref = (modelId: string, expressId: number): EntityRef => ({ modelId, expressId });
-  const editTarget = (model: CostStoreModelResolution) => ({ dataStore: model.store, view: model.mutationView, editor: model.editor });
+  const editTarget = (model: CostStoreModelResolution) => ({ dataStore: model.store, view: model.mutationView, editor: model.editor, guidRandom: model.guidRandom });
   const authoring = (modelId: string) => {
     const model = resolve(modelId);
     return { model, anchor: { ...resolveAuthoringAnchor(model.store, model.mutationView), ownerHistoryId: model.ownerHistoryId, guidRandom: model.guidRandom } };
@@ -145,7 +145,7 @@ export function createModellingStoreBackendWithoutStoreys(resolve: ModellingStor
     addCurtainWall(modelId, storeyExpressId, { TopConstraint, ...params }) {
       const model = resolve(modelId);
       const built = model.editor.runAtomic(draft => {
-        const wall = addCurtainWallToStore(draft, { ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }, params);
+        const wall = addCurtainWallToStore(draft, seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), params);
         applyNewElementTop(model.store, draft, wall.curtainWallId, TopConstraint ?? 'auto', storeyExpressId);
         return wall;
       });
@@ -154,14 +154,14 @@ export function createModellingStoreBackendWithoutStoreys(resolve: ModellingStor
     addGrid(modelId, storeyExpressId, params) {
       const model = resolve(modelId);
       const built = model.editor.runAtomic(draft => addGridToStore(
-        draft, { ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }, params,
+        draft, seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), params,
       ));
       return ref(model.modelId, built.gridId);
     },
     addColumnOnGrid(modelId, storeyExpressId, { TopConstraint, ...params }, binding) {
       const model = resolve(modelId);
       const built = model.editor.runAtomic(draft => {
-        const column = addColumnOnGridToStore(draft, model.store, { ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }, params, binding);
+        const column = addColumnOnGridToStore(draft, model.store, seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), params, binding);
         applyNewElementTop(model.store, draft, column.columnId, TopConstraint ?? 'auto', storeyExpressId);
         return column;
       });
@@ -170,7 +170,7 @@ export function createModellingStoreBackendWithoutStoreys(resolve: ModellingStor
     replaceElement(entity, storeyExpressId, element) {
       const model = resolve(entity.modelId);
       const built = replaceElementInStore(model.store, model.editor, entity.expressId,
-        draft => ({ ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }), element);
+        draft => seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), element);
       return ref(model.modelId, built.expressId);
     },
     removeStair(entity: EntityRef): boolean {
@@ -181,28 +181,28 @@ export function createModellingStoreBackendWithoutStoreys(resolve: ModellingStor
     addStair(modelId: string, storeyExpressId: number, params: StairInStoreParams): EntityRef {
       const model = resolve(modelId);
       const built = model.editor.runAtomic(draft => addStairToStore(
-        draft, { ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }, params,
+        draft, seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), params,
       ));
       return ref(model.modelId, built.stairId);
     },
     addSpiralStair(modelId: string, storeyExpressId: number, params: SpiralStairInStoreParams): EntityRef {
       const model = resolve(modelId);
       const built = model.editor.runAtomic(draft => addSpiralStairToStore(
-        draft, { ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }, params,
+        draft, seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), params,
       ));
       return ref(model.modelId, built.stairId);
     },
     addRailing(modelId: string, storeyExpressId: number, params: RailingInStoreParams): EntityRef {
       const model = resolve(modelId);
       const built = model.editor.runAtomic(draft => addRailingToStore(
-        draft, { ...resolveSpatialAnchor(model.store, storeyExpressId, draft.getMutationView()), guidRandom: model.guidRandom }, params,
+        draft, seededSpatialAnchor(model, storeyExpressId, draft.getMutationView()), params,
       ));
       return ref(model.modelId, built.railingId);
     },
     joinWalls(modelId: string, aExpressId: number, bExpressId: number, options: WallJoinApplyOptions = {}): EntityRef {
       const model = resolve(modelId);
       const joined = model.editor.runAtomic(draft => joinWallsInStore(
-        draft, model.store, { ...resolveWallJoinAnchor(model.store, draft.getMutationView()), guidRandom: model.guidRandom }, aExpressId, bExpressId, options,
+        draft, model.store, resolveWallJoinAnchor(model.store, draft.getMutationView(), model.guidRandom), aExpressId, bExpressId, options,
       ));
       return ref(model.modelId, joined.relId);
     },

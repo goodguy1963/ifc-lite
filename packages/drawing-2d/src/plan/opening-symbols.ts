@@ -19,7 +19,7 @@ import { projectTo2D, vec3 } from '../math.js';
 import { DoorSymbolGenerator } from '../symbols/door-symbol.js';
 import { WindowSymbolGenerator } from '../symbols/window-symbol.js';
 import { parseDoorOperation, parseWindowPartitioning } from '../openings/operation-types.js';
-import type { PlanOpeningInfo, PlanSymbol } from './plan-types.js';
+import type { PlanOpeningInfo, PlanSymbol } from '../symbols/opening-symbols.js';
 
 const DOOR_TYPES = new Set(['ifcdoor', 'ifcdoorstandardcase']);
 const WINDOW_TYPES = new Set(['ifcwindow', 'ifcwindowstandardcase']);

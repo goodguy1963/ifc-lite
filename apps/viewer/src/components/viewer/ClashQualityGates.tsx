@@ -1,7 +1,8 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useChanged } from '@/hooks/useChanged';
 import { useViewerStore } from '@/store';
 import { useTranslation } from '@/i18n';
 import { toast } from '@/components/ui/toast';
@@ -20,7 +21,6 @@ export function QualityGateCards({ snapshot, models }: { snapshot: QualityGateSn
       const band = row.percent === null ? null : qualityBand(row.percent, snapshot.config[row.kind]);
       return <div key={`${row.rule}-${index}`} className="flex items-center gap-3 rounded border border-border p-2" data-quality-rule={row.rule}>
         {/* Inline SVG keeps the ring and percentage accessible as one named image. */}
-        {/* eslint-disable-next-line jsx-a11y/prefer-tag-over-role */}
         <svg width="68" height="68" viewBox="0 0 68 68" role="img" aria-label={row.percent === null ? t(`clashQuality.${row.status as Exclude<QualityGateRow['status'], 'evaluated'>}`) : `${displayQualityPercent(row.percent, snapshot.config[row.kind])}% ${band?.label}`}>
           <circle cx="34" cy="34" r="27" fill="none" stroke="currentColor" className="text-muted" strokeWidth="6" />
           {band && <circle cx="34" cy="34" r="27" fill="none" stroke={band.color} strokeWidth="6" pathLength="100"
@@ -46,22 +46,25 @@ function QualityGateEditor() {
   const config = useQualityGatePreferences(s => s.config);
   const save = useQualityGatePreferences(s => s.save);
   const [draft, setDraft] = useState<QualityGateConfig>(() => structuredClone(config));
-  useEffect(() => setDraft(structuredClone(config)), [config]);
+  if (useChanged([config])) setDraft(structuredClone(config));
   const valid = isQualityGateConfig(draft);
   return <details className="text-xs">
     <summary className="cursor-pointer">{t('clashQuality.configure')}</summary>
     <div className="space-y-3 py-2">
       {(['clash', 'duplicates'] as const).map(kind => <fieldset key={kind} className="space-y-1">
         <legend className="font-medium">{t(`clashQuality.${kind}`)}</legend>
-        {draft[kind].map((band, index) => <div key={index} className="flex items-center gap-1">
+        {draft[kind].map((band, index) => <div key={index} className="flex flex-wrap items-center gap-1">
           <Input type="number" min="0" max="100" step="any" disabled={index === 0} className="h-7 w-16 p-1 text-xs"
             aria-label={`${t(`clashQuality.${kind}`)} ${t('clashQuality.minimum')} ${index + 1}`} value={Number.isNaN(band.minimum) ? '' : band.minimum}
             onChange={event => setDraft({ ...draft, [kind]: draft[kind].map((entry, i) => i === index ? { ...entry, minimum: event.target.valueAsNumber } : entry) })} />
-          <Input className="h-7 min-w-0 flex-1 p-1 text-xs" aria-label={`${t(`clashQuality.${kind}`)} ${t('clashQuality.label')} ${index + 1}`}
+          <Input className="h-7 min-w-32 flex-1 p-1 text-xs" aria-label={`${t(`clashQuality.${kind}`)} ${t('clashQuality.label')} ${index + 1}`}
             maxLength={100} value={band.label} onChange={event => setDraft({ ...draft, [kind]: draft[kind].map((entry, i) => i === index ? { ...entry, label: event.target.value } : entry) })} />
-          <Input type="color" className="h-7 w-8 p-0" aria-label={`${t(`clashQuality.${kind}`)} ${t('clashQuality.color')} ${index + 1}`} value={band.color}
-            onChange={event => setDraft({ ...draft, [kind]: draft[kind].map((entry, i) => i === index ? { ...entry, color: event.target.value } : entry) })} />
-          {index > 0 && <IconButton type="button" variant="ghost" size="icon-xs" label={`${t('clashQuality.remove')} ${index + 1}`} onClick={() => setDraft({ ...draft, [kind]: draft[kind].filter((_, i) => i !== index) })}>×</IconButton>}
+          {/* The swatch and remove button wrap together, so a lone × never lands under another band (#11590). */}
+          <span className="flex shrink-0 items-center gap-1">
+            <Input type="color" className="h-7 w-8 p-0" aria-label={`${t(`clashQuality.${kind}`)} ${t('clashQuality.color')} ${index + 1}`} value={band.color}
+              onChange={event => setDraft({ ...draft, [kind]: draft[kind].map((entry, i) => i === index ? { ...entry, color: event.target.value } : entry) })} />
+            {index > 0 && <IconButton type="button" variant="ghost" size="icon-xs" label={`${t('clashQuality.remove')} ${index + 1}`} onClick={() => setDraft({ ...draft, [kind]: draft[kind].filter((_, i) => i !== index) })}>×</IconButton>}
+          </span>
         </div>)}
         <Button type="button" variant="ghost" size="sm" disabled={draft[kind].length >= 12 || draft[kind].at(-1)!.minimum >= 100}
           onClick={() => setDraft({ ...draft, [kind]: [...draft[kind], newQualityBand(Math.min(100, draft[kind].at(-1)!.minimum + 1), t('clashQuality.newCategory'))] })}>{t('clashQuality.add')}</Button>

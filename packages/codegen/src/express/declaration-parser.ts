@@ -4,9 +4,7 @@
 
 /**
  * Schema-level EXPRESS declarations with their constraint clauses: TYPE with
- * WHERE, ENTITY with DERIVE/INVERSE/UNIQUE/WHERE, FUNCTION and RULE. The
- * regex-based `express-parser.ts` stays the source of the type surface; this
- * parser is what the validator generator compiles from.
+ * WHERE, ENTITY with DERIVE/INVERSE/UNIQUE/WHERE, FUNCTION and RULE.
  */
 
 import type {
@@ -17,13 +15,41 @@ import { tokenize } from './lexer.js';
 import { parseLocals, parseStatements, parseTypeSpec } from './statement-parser.js';
 import { TokenStream } from './token-stream.js';
 
-function parseWhereClause(s: TokenStream, end: string): WhereRule[] {
-  const rules: WhereRule[] = [];
+/**
+ * An optional `label :` before a WHERE or UNIQUE rule. Labels are EXPRESS
+ * identifiers, so a repeat in any case is an error.
+ */
+function parseRuleLabel(s: TokenStream, taken: Set<string>): string | undefined {
+  if (s.peek().kind !== 'id' || !s.isOp(':', 1)) return undefined;
+  const t = s.peek();
+  const label = s.expectIdentifier();
+  if (taken.has(t.upper)) s.fail(`duplicate rule label ${label}`, t);
+  taken.add(t.upper);
+  s.next();
+  return label;
+}
+
+/** A WHERE or UNIQUE rule before `labelRules` has named it. */
+type Unlabelled<R extends { label: string }> = Omit<R, 'label'> & { label?: string };
+
+/** Number unlabelled rules <prefix>1, <prefix>2, ..., skipping labels already `taken` (upper-cased). */
+function labelRules<R extends { label: string }>(rules: Unlabelled<R>[], prefix: string, taken: Set<string>): R[] {
+  let n = 0;
+  const generate = () => {
+    let label;
+    do label = `${prefix}${++n}`; while (taken.has(label));
+    taken.add(label);
+    return label;
+  };
+  return rules.map((r) => ({ ...r, label: r.label ?? generate() }) as R);
+}
+
+/** WHERE rules as written; `labelRules` names the unlabelled ones once every explicit label in scope is known. */
+function parseWhereRules(s: TokenStream, end: string, taken: Set<string>): Unlabelled<WhereRule>[] {
+  const rules: Unlabelled<WhereRule>[] = [];
   if (!s.acceptKeyword('WHERE')) return rules;
-  let unnamed = 0;
   while (!s.isKeyword(end)) {
-    const label = s.peek().kind === 'id' && s.isOp(':', 1) ? s.expectIdentifier() : `WR${++unnamed}`;
-    if (s.isOp(':')) s.next();
+    const label = parseRuleLabel(s, taken);
     const start = s.peek().start;
     const expr = parseExpression(s);
     const source = s.sliceFrom(start);
@@ -31,6 +57,11 @@ function parseWhereClause(s: TokenStream, end: string): WhereRule[] {
     rules.push({ label, expr, source });
   }
   return rules;
+}
+
+function parseWhereClause(s: TokenStream, end: string): WhereRule[] {
+  const taken = new Set<string>();
+  return labelRules(parseWhereRules(s, end, taken), 'WR', taken);
 }
 
 function parseAttributeName(s: TokenStream): { name: string; redeclares?: Redeclaration } {
@@ -44,22 +75,25 @@ function parseAttributeName(s: TokenStream): { name: string; redeclares?: Redecl
   return { name, redeclares: { entity, attribute } };
 }
 
-function skipBalanced(s: TokenStream): void {
+function supertypeMembers(s: TokenStream): string[] {
+  const names: string[] = [];
   s.expectOp('(');
   let depth = 1;
   while (depth > 0) {
     const t = s.next();
     if (t.kind === 'eof') s.fail('unbalanced parentheses');
+    if (t.kind === 'id' && !['ONEOF', 'AND', 'ANDOR'].includes(t.upper)) names.push(t.text);
     if (t.kind === 'op' && t.text === '(') depth++;
     if (t.kind === 'op' && t.text === ')') depth--;
   }
+  return names;
 }
 
 function parseEntityHeader(s: TokenStream, entity: EntityDecl): void {
   for (;;) {
     if (s.acceptKeyword('ABSTRACT')) { entity.abstract = true; continue; }
     if (s.acceptKeyword('SUPERTYPE')) {
-      if (s.acceptKeyword('OF')) skipBalanced(s);
+      if (s.acceptKeyword('OF')) entity.subtypeNames = supertypeMembers(s);
       continue;
     }
     if (s.acceptKeyword('SUBTYPE')) {
@@ -92,17 +126,16 @@ function parseInverse(s: TokenStream): InverseAttribute {
   inv.entity = s.expectIdentifier();
   s.expectKeyword('FOR');
   if (s.peek().kind === 'id' && s.isOp('.', 1)) {
-    s.next();
-    s.next();
+    inv.forGroup = s.expectIdentifier();
+    s.expectOp('.');
   }
   inv.forAttribute = s.expectIdentifier();
   s.expectOp(';');
   return inv;
 }
 
-function parseUnique(s: TokenStream): UniqueRule {
-  const label = s.expectIdentifier();
-  s.expectOp(':');
+function parseUnique(s: TokenStream, taken: Set<string>): Unlabelled<UniqueRule> {
+  const label = parseRuleLabel(s, taken);
   const attributes: UniqueRule['attributes'] = [];
   do {
     if (s.acceptKeyword('SELF')) {
@@ -149,10 +182,15 @@ function parseEntity(s: TokenStream): EntityDecl {
   if (s.acceptKeyword('INVERSE')) {
     while (!sectionStart()) entity.inverse.push(parseInverse(s));
   }
+  // UNIQUE and WHERE labels share one scope, so generated ones wait for every explicit one.
+  const taken = new Set<string>();
+  const unique: Unlabelled<UniqueRule>[] = [];
   if (s.acceptKeyword('UNIQUE')) {
-    while (!sectionStart()) entity.unique.push(parseUnique(s));
+    while (!sectionStart()) unique.push(parseUnique(s, taken));
   }
-  entity.where = parseWhereClause(s, 'END_ENTITY');
+  const where = parseWhereRules(s, 'END_ENTITY', taken);
+  entity.unique = labelRules(unique, 'UR', taken);
+  entity.where = labelRules(where, 'WR', taken);
   s.expectKeyword('END_ENTITY');
   s.expectOp(';');
   return entity;
@@ -161,12 +199,14 @@ function parseEntity(s: TokenStream): EntityDecl {
 function parseType(s: TokenStream): TypeDecl {
   const name = s.expectIdentifier();
   s.expectOp('=');
+  const start = s.peek().start;
   const spec = parseTypeSpec(s);
+  const source = s.sliceFrom(start, true);
   s.expectOp(';');
   const where = parseWhereClause(s, 'END_TYPE');
   s.expectKeyword('END_TYPE');
   s.expectOp(';');
-  return { name, spec, where };
+  return { name, spec, source, where };
 }
 
 function parseFunction(s: TokenStream): FunctionDecl {
@@ -208,6 +248,20 @@ function parseRule(s: TokenStream): RuleDecl {
   return { name, appliesTo, locals, body, where };
 }
 
+function parseInterfaceClause(s: TokenStream): string {
+  s.expectKeyword('FROM');
+  const schema = s.expectIdentifier();
+  if (s.acceptOp('(')) {
+    do {
+      s.expectIdentifier();
+      if (s.acceptKeyword('AS')) s.expectIdentifier();
+    } while (s.acceptOp(','));
+    s.expectOp(')');
+  }
+  s.expectOp(';');
+  return schema;
+}
+
 function skipDeclaration(s: TokenStream, end: string): void {
   while (!s.isKeyword(end)) {
     if (s.peek().kind === 'eof') s.fail(`expected ${end}`);
@@ -223,8 +277,12 @@ export function parseExpressRules(source: string): ExpressRuleSchema {
   const schema: ExpressRuleSchema = { name: s.expectIdentifier(), types: [], entities: [], functions: [], rules: [], skipped: [] };
   s.expectOp(';');
   while (!s.isKeyword('END_SCHEMA')) {
+    if (s.peek().kind === 'eof') s.fail('expected END_SCHEMA');
     const t = s.next();
     switch (t.upper) {
+      case 'USE': case 'REFERENCE':
+        schema.skipped.push({ kind: t.upper, name: parseInterfaceClause(s) });
+        break;
       case 'TYPE': schema.types.push(parseType(s)); break;
       case 'ENTITY': schema.entities.push(parseEntity(s)); break;
       case 'FUNCTION': schema.functions.push(parseFunction(s)); break;
@@ -233,13 +291,34 @@ export function parseExpressRules(source: string): ExpressRuleSchema {
         schema.skipped.push({ kind: t.upper, name: s.peek().text });
         skipDeclaration(s, `END_${t.upper}`);
         break;
-      case 'CONSTANT':
-        schema.skipped.push({ kind: t.upper, name: '' });
-        skipDeclaration(s, 'END_CONSTANT');
+      case 'CONSTANT': {
+        let skipped = false;
+        while (!s.acceptKeyword('END_CONSTANT')) {
+          const name = s.expectIdentifier().toUpperCase();
+          if (s.isOp(':') && s.isKeyword('INTEGER', 1) && s.isOp(':=', 2)) {
+            s.expectOp(':');
+            s.expectKeyword('INTEGER');
+            s.expectOp(':=');
+            (schema.integerConstants ??= new Map()).set(name, parseExpression(s));
+          } else {
+            skipped = true;
+            while (!s.isOp(';')) {
+              if (s.peek().kind === 'eof') s.fail('expected constant initializer');
+              s.next();
+            }
+          }
+          s.expectOp(';');
+        }
+        s.expectOp(';');
+        if (skipped) schema.skipped.push({ kind: t.upper, name: '' });
         break;
+      }
       default:
-        s.fail(`unexpected '${t.text}' at schema level`);
+        s.fail('expected a declaration at schema level', t);
     }
   }
+  s.expectKeyword('END_SCHEMA');
+  s.expectOp(';');
+  if (s.peek().kind !== 'eof') s.fail('expected end of input after END_SCHEMA');
   return schema;
 }

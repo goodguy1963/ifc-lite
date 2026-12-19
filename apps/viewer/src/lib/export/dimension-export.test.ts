@@ -78,8 +78,9 @@ function dxfEntities(dims: Dimension2D[], paperScale: number, axis: SectionAxis,
 
 describe('dimension DXF export', () => {
   it('writes dimension segments and a centred TEXT on one layer, through the plan transform', () => {
-    // The plan export's world transform: y up, shifted.
-    const entities = dxfEntities([horizontal], 100, 'down', (p) => ({ x: p.x + 100, y: 50 - p.y }));
+    // The plan export's world transform: y up, shifted. It receives the sheet
+    // point, so the plan's drawing Y is already negated by `exportToDXF` (#12563).
+    const entities = dxfEntities([horizontal], 100, 'down', (p) => ({ x: p.x + 100, y: 50 + p.y }));
     const polys = entities.filter((e): e is Extract<DxfEntity, { kind: 'line' }> => e.kind === 'line');
     const texts = entities.filter((e): e is Extract<DxfEntity, { kind: 'text' }> => e.kind === 'text');
     assert.equal(polys.length, 5, 'dimension line, two extension lines, two ticks');
@@ -167,6 +168,14 @@ describe('dimension PDF export', () => {
     const pdf = doc.output();
     assert.match(pdf, /\(4000\) Tj/);
     assert.doesNotMatch(pdf, /\/Subtype \/Image/);
+  });
+
+  it('prints a readable label containing non-WinAnsi text (#11449)', () => {
+    const doc = new jsPDF({ unit: 'mm', format: [100, 100] });
+    const [dimension] = graphics([horizontal], 100);
+    const annotated = { ...dimension, text: { ...dimension.text, value: 'Lățime 4000' } };
+    drawDimensionsPdf(doc, [annotated], (x, y) => ({ x: x * 10, y: y * 10 }));
+    assert.match(doc.output(), /\(Latime 4000\) Tj/);
   });
 });
 

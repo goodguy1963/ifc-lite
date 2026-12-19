@@ -14,6 +14,8 @@ import { readStepRecord, splitStepRecords, StepRecordError } from './step-reader
 import { Ref, Typed, type Value } from './values.js';
 
 export interface RecordProvider {
+  syntaxErrors?: string[];
+  duplicateIds?: number[];
   ids(): Iterable<number>;
   /** Upper-case STEP type name of a record. */
   type(id: number): string | undefined;
@@ -28,16 +30,67 @@ export interface StepRecordRef {
 
 /** The part of `@ifc-lite/parser`'s `IfcDataStore` this package reads. */
 export interface StepRecordSource {
-  source: { decodeUtf8(start: number, end: number): string };
-  entityIndex: { byId: { get(id: number): StepRecordRef | undefined; keys(): Iterable<number> } };
+  source: {
+    decodeUtf8(start: number, end: number): string;
+    byteLength?: number;
+    slice?(start: number, end: number): Uint8Array;
+  };
+  entityIndex: { byId: { get(id: number): StepRecordRef | undefined; keys(): Iterable<number>; entries?(): Iterable<[number, StepRecordRef]> } };
+}
+
+/** Scan a parser source without materializing a second copy of the entire IFC file. */
+function* sourceChunks(source: StepRecordSource['source']): Generator<string> {
+  if (!source.slice || source.byteLength === undefined) {
+    yield source.decodeUtf8(0, source.byteLength ?? Infinity);
+    return;
+  }
+  const chunkSize = 1 << 20;
+  let start = 0;
+  while (start < source.byteLength) {
+    let end = Math.min(start + chunkSize, source.byteLength);
+    // A UTF-8 character can straddle the boundary by at most three continuation bytes.
+    for (const byte of source.slice(end, Math.min(end + 3, source.byteLength))) {
+      if ((byte & 0xc0) !== 0x80) break;
+      end++;
+    }
+    yield source.decodeUtf8(start, end);
+    start = end;
+  }
 }
 
 export function dataStoreRecords(store: StepRecordSource): RecordProvider {
+  // @raw-entity-enumeration-ok STEP validation looks up byte offsets to decode the physical source records.
   const byId = store.entityIndex.byId;
+  const ids = new Set<number>();
+  const duplicateIds: number[] = [];
+  const syntaxErrors: string[] = [];
+  const saved = new Map<number, { type: string; text: string }>();
+  const scannedTypes = new Map<number, string>();
+  // Enumerate physical statements because a malformed one may have no index entry.
+  for (const r of splitStepRecords(sourceChunks(store.source), message => syntaxErrors.push(message))) {
+    if (ids.has(r.id)) duplicateIds.push(r.id);
+    else {
+      const indexed = byId.get(r.id);
+      if (!indexed) saved.set(r.id, r);
+      else if (!indexed.type) scannedTypes.set(r.id, r.type);
+    }
+    ids.add(r.id);
+  }
+  if (duplicateIds.length) {
+    // The index may point to any occurrence, including a later well-formed record.
+    const needed = new Set(duplicateIds);
+    for (const r of splitStepRecords(sourceChunks(store.source))) {
+      if (needed.delete(r.id)) saved.set(r.id, r);
+      if (!needed.size) break;
+    }
+  }
   return {
-    ids: () => byId.keys(),
-    type: (id) => byId.get(id)?.type?.toUpperCase(),
+    duplicateIds, syntaxErrors,
+    ids: () => ids.keys(),
+    type: (id) => saved.get(id)?.type ?? scannedTypes.get(id) ?? byId.get(id)?.type?.toUpperCase(),
     text: (id) => {
+      const record = saved.get(id);
+      if (record) return record.text;
       const ref = byId.get(id);
       return ref ? store.source.decodeUtf8(ref.byteOffset, ref.byteOffset + ref.byteLength) : undefined;
     },
@@ -46,8 +99,13 @@ export function dataStoreRecords(store: StepRecordSource): RecordProvider {
 
 export function stepTextRecords(text: string): RecordProvider {
   const records = new Map<number, { type: string; text: string }>();
-  for (const r of splitStepRecords(text)) records.set(r.id, { type: r.type, text: r.text });
-  return { ids: () => records.keys(), type: (id) => records.get(id)?.type, text: (id) => records.get(id)?.text };
+  const duplicateIds: number[] = [];
+  const syntaxErrors: string[] = [];
+  for (const r of splitStepRecords(text, message => syntaxErrors.push(message))) {
+    if (records.has(r.id)) duplicateIds.push(r.id);
+    else records.set(r.id, { type: r.type, text: r.text });
+  }
+  return { duplicateIds, syntaxErrors, ids: () => records.keys(), type: (id) => records.get(id)?.type, text: (id) => records.get(id)?.text };
 }
 
 function collectRefs(v: Value, out: number[], referrer: number, index: number): void {
@@ -67,6 +125,10 @@ export class Model {
   constructor(readonly schema: SchemaRuntime, private readonly records: RecordProvider) {
     this.allIds = [...records.ids()].sort((a, b) => a - b);
   }
+
+  get syntaxErrors(): readonly string[] { return this.records.syntaxErrors ?? []; }
+
+  get duplicateIds(): readonly number[] { return this.records.duplicateIds ?? []; }
 
   static fromDataStore(store: StepRecordSource, schema: SchemaRuntime): Model {
     return new Model(schema, dataStoreRecords(store));
@@ -106,7 +168,10 @@ export class Model {
 
   decode(id: number): Value[] {
     const text = this.records.text(id);
-    if (text === undefined) return [];
+    if (text === undefined) {
+      this.decodeErrors.set(id, `Missing STEP record text for #${id}`);
+      return [];
+    }
     try {
       return readStepRecord(text, (upper) => this.schema.canonicalName(upper) ?? upper).attributes;
     } catch (e) {
@@ -144,20 +209,23 @@ export class Model {
     const forUpper = inv.forAttribute.toUpperCase();
     return this.collectReferrers(target, inv.aggregate === 'BAG', (e, index) => {
       if (!e.isA(entity)) return false;
-      const slot = e.slots.get(forUpper);
-      return slot?.k === 'explicit' ? slot.index === index : e.attributes.findIndex((a) => a.name.toUpperCase() === forUpper) === index;
+      const slot = e.slot(forUpper, inv.forGroup?.toUpperCase() ?? entity);
+      return slot?.k === 'explicit' && slot.index === index;
     });
   }
 
   /** EXPRESS USEDIN: referrers through the role `SCHEMA.ENTITY.ATTRIBUTE`, or all referrers for `''`. */
   usedIn(target: EntityInstance, role: string): EntityInstance[] {
-    if (!role) return this.collectReferrers(target, false, () => true);
+    if (!role) return this.collectReferrers(target, true, () => true);
     const parts = role.toUpperCase().split('.');
-    const attr = parts.pop()!;
-    const entity = parts.pop()!;
-    return this.collectReferrers(target, false, (e, index) => {
+    if (parts.length !== 3 || (parts[0] !== this.schema.upperName && parts[0] !== this.schema.typePrefix)) return [];
+    const [, entity, attr] = parts;
+    const declaration = this.schema.entity(entity)?.meta;
+    if (!declaration || !(declaration.attributes.some(a => a.name.toUpperCase() === attr) ||
+      Object.values(declaration.retyped ?? {}).some(a => a.name.toUpperCase() === attr))) return [];
+    return this.collectReferrers(target, true, (e, index) => {
       if (!e.isA(entity)) return false;
-      const slot = e.slots.get(attr);
+      const slot = e.slot(attr, entity);
       return slot?.k === 'explicit' && slot.index === index;
     });
   }
@@ -194,4 +262,18 @@ export class Model {
     }
     return index;
   }
+}
+
+const detachedModels = new WeakSet<Model>();
+
+/** Internal construction path for authoring refinements without a STEP population. */
+export function createDetachedModel(schema: SchemaRuntime): Model {
+  const model = new Model(schema, { ids: () => [], type: () => undefined, text: () => undefined });
+  detachedModels.add(model);
+  return model;
+}
+
+/** Whether a model intentionally has no records for local authoring checks. */
+export function isDetachedModel(model: Model): boolean {
+  return detachedModels.has(model);
 }

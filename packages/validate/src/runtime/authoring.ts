@@ -8,13 +8,13 @@
  * can refine with them. Structural only: no zod import here.
  */
 
-import { eq } from './compare.js';
+import { uniqueAggregate } from './unique-aggregate.js';
 import { EntityInstance } from './instance.js';
 import { violated } from './logic.js';
-import { Model } from './model.js';
+import { createDetachedModel, Model } from './model.js';
 import type { TypeRef } from './schema-meta.js';
-import type { SchemaRuntime } from './schema-runtime.js';
-import { EnumValue, Ref, StepInteger, Typed, UNKNOWN, type Value } from './values.js';
+import { underlyingType, type SchemaRuntime } from './schema-runtime.js';
+import { BinaryValue, EnumValue, Ref, StepInteger, StepReal, Typed, UNKNOWN, withLowerBound, markAggregate, aggregateKind, type Value } from './values.js';
 
 export interface RefinementContext {
   addIssue(issue: { code: 'custom'; message: string; input?: unknown }): void;
@@ -25,7 +25,7 @@ const detached = new WeakMap<SchemaRuntime, Model>();
 /** A model with no records, for rules evaluated outside any population. */
 export function detachedModel(schema: SchemaRuntime): Model {
   let m = detached.get(schema);
-  if (!m) detached.set(schema, (m = new Model(schema, { ids: () => [], type: () => undefined, text: () => undefined })));
+  if (!m) detached.set(schema, (m = createDetachedModel(schema)));
   return m;
 }
 
@@ -33,11 +33,13 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-export function fromAuthoring(schema: Pick<SchemaRuntime, 'canonicalName' | 'type'>, type: TypeRef | undefined, v: unknown): Value {
+export function fromAuthoring(schema: Pick<SchemaRuntime, 'canonicalName' | 'type' | 'aggregateType'>, type: TypeRef | undefined, v: unknown): Value {
   if (v === null || v === undefined) return undefined;
   if (Array.isArray(v)) {
-    const of = type?.k === 'aggregate' ? type.of : type?.k === 'named' ? underlyingAggregate(schema, type.name) : undefined;
-    return v.map((x) => fromAuthoring(schema, of, x));
+    const aggregate = schema.aggregateType(type);
+    const items = v.map(x => fromAuthoring(schema, aggregate?.of, x));
+    if (aggregate?.kind === 'ARRAY' && aggregate.low !== undefined) withLowerBound(items, aggregate.low);
+    return markAggregate(items, aggregateKind(v, aggregate?.kind), aggregate && { type: aggregate.of, schema });
   }
   if (isObject(v)) {
     if (typeof v.ref === 'number') return new Ref(v.ref);
@@ -47,26 +49,29 @@ export function fromAuthoring(schema: Pick<SchemaRuntime, 'canonicalName' | 'typ
     }
     return undefined;
   }
-  if (v === 'UNKNOWN' && type?.k === 'simple' && type.name === 'LOGICAL') return UNKNOWN;
-  if (typeof v === 'string' && type?.k === 'named' && schema.type(type.name)?.kind === 'enum') return new EnumValue(v.toUpperCase());
-  if (typeof v === 'number' && Number.isInteger(v) && resolvesTo(schema, type, 'INTEGER')) return new StepInteger(v);
+  const base = underlyingType(schema, type);
+  const simple = base?.k === 'simple' ? base.name : undefined;
+  if (typeof v === 'string' && simple === 'BINARY') return new BinaryValue(v);
+  if (v === 'UNKNOWN' && simple === 'LOGICAL') return UNKNOWN;
+  if (typeof v === 'string' && base?.k === 'named' && schema.type(base.name)?.kind === 'enum') return new EnumValue(v.toUpperCase());
+  if (typeof v === 'number' && Number.isInteger(v)) {
+    if (simple === 'INTEGER') return new StepInteger(v);
+    if (simple === 'REAL') return new StepReal(v);
+  }
   if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') return v;
   return undefined;
 }
 
-function underlyingAggregate(schema: Pick<SchemaRuntime, 'type'>, name: string): TypeRef | undefined {
-  const t = schema.type(name);
-  return t?.kind === 'defined' && t.underlying.k === 'aggregate' ? t.underlying.of : undefined;
-}
-
-function resolvesTo(schema: Pick<SchemaRuntime, 'type'>, type: TypeRef | undefined, simple: string): boolean {
-  for (let t = type, guard = 0; t && guard < 16; guard++) {
-    if (t.k === 'simple') return t.name === simple;
-    if (t.k !== 'named') return false;
-    const decl = schema.type(t.name);
-    t = decl?.kind === 'defined' ? decl.underlying : undefined;
+function refineRule(ctx: RefinementContext, input: unknown, id: string, source: string, check: () => Value): void {
+  let result: Value;
+  try {
+    result = check();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    ctx.addIssue({ code: 'custom', message: `${id}: evaluation_error: ${reason}`, input });
+    return;
   }
-  return false;
+  if (violated(result)) ctx.addIssue({ code: 'custom', message: `${id}: ${source}`, input });
 }
 
 /** zod `superRefine` callback running a defined type's WHERE rules (and those of the types it is based on). */
@@ -75,7 +80,7 @@ export function typeRuleRefinement(schema: SchemaRuntime, typeName: string): (va
     const v = fromAuthoring(schema, { k: 'named', name: typeName }, value);
     const m = detachedModel(schema);
     for (const { declaredBy, rule } of schema.typeRules.get(typeName.toUpperCase()) ?? []) {
-      if (violated(rule.check(v, m))) ctx.addIssue({ code: 'custom', message: `${declaredBy}.${rule.label}: ${rule.source}`, input: value });
+      refineRule(ctx, value, `${declaredBy}.${rule.label}`, rule.source, () => rule.check(v, m));
     }
   };
 }
@@ -88,27 +93,26 @@ export function localRuleRefinement(schema: SchemaRuntime, entityName: string, l
     if (!entity || !isObject(value)) return;
     const m = detachedModel(schema);
     const values = entity.attributes.map((a) => fromAuthoring(schema, a.type, value[a.name]));
+    for (const [key, raw] of Object.entries(value)) {
+      if (!key.startsWith('SELF\\')) continue;
+      const [group, name] = key.slice(5).toUpperCase().split('.');
+      const slot = entity.slot(name, group);
+      if (slot?.k === 'explicit') values[slot.index] = fromAuthoring(schema, slot.attribute.type, raw);
+    }
     const inst = new EntityInstance(m, -1, entity, values, true);
     for (const { declaredBy, rule } of entity.rules) {
       const id = `${declaredBy}.${rule.label}`;
-      if (wanted.has(id) && violated(rule.check(inst, m))) ctx.addIssue({ code: 'custom', message: `${id}: ${rule.source}`, input: value });
+      if (wanted.has(id)) refineRule(ctx, value, id, rule.source, () => rule.check(inst, m));
     }
   };
 }
 
 const SCALAR = {
+  aggregateType: () => undefined,
   canonicalName: () => undefined,
   type: () => undefined,
 };
 
-export function uniqueItems(items: unknown[]): boolean {
-  const values = items.map((x) => fromAuthoring(SCALAR, undefined, x));
-  for (let i = 0; i < values.length; i++) {
-    for (let j = i + 1; j < values.length; j++) {
-      const a = values[i];
-      const b = values[j];
-      if (a instanceof Ref && b instanceof Ref ? a.id === b.id : eq(a, b) === true) return false;
-    }
-  }
-  return true;
+export function uniqueItems(items: unknown[], schema?: SchemaRuntime, elementType?: TypeRef): boolean {
+  return uniqueAggregate(items.map(x => fromAuthoring(schema ?? SCALAR, elementType, x)), elementType, schema);
 }

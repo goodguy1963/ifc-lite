@@ -1,12 +1,33 @@
 # Native Cache Builder
 
-`ifc-build-cache` builds the binary `.ifclite` cache of an IFC file natively, outside the browser, in the format `@ifc-lite/cache` reads (format v28). A server, a build step or a function can prepare the cache once, and a browser then only downloads and reads it with `BinaryCacheReader` instead of parsing and tessellating the model itself.
+`ifc-build-cache` builds the binary `.ifclite` cache of an IFC file natively, outside the browser, in the format `@ifc-lite/cache` reads (format v29). A server, a build step or a function can prepare the cache once, and a browser then only downloads and reads it with `BinaryCacheReader` instead of parsing and tessellating the model itself.
 
 The format is specified in [`packages/cache/SPEC.md`](https://github.com/LTplus-AG/ifc-lite/blob/main/packages/cache/SPEC.md). The native writer lives in the `rust/cache` crate (`ifc-lite-cache`) and runs the canonical Rust processing pipeline (`ifc-lite-processing`); it adds no ingest or geometry of its own.
 
 ## Installation
 
-The tool is distributed through cargo from this repository; there are no prebuilt binaries, and the crate is not published to crates.io.
+The **Cache CLI Binaries** workflow attaches prebuilt binaries to [GitHub releases tagged `cache-cli-v*`](https://github.com/LTplus-AG/ifc-lite/releases?q=cache-cli-v); the tag must be `cache-cli-v` plus the crate version, or the workflow fails. If no such release is listed yet, build from source as shown below. Download the `.tar.gz` for your platform and verify its build provenance with the GitHub CLI before extracting it. The Windows archive contains `ifc-build-cache.exe`. The release notes give the cache format version written by that build. The `linux-x64` and `linux-arm64` builds need glibc 2.35 or newer (Ubuntu 22.04, Debian 12); on older x64 systems use `linux-x64-musl`, and on older arm64 systems build from source.
+
+Set `tag` and `archive` to the release tag and downloaded filename for your platform (archives are named `ifc-build-cache-<target>.tar.gz`, for `linux-x64`, `linux-arm64`, `linux-x64-musl`, `darwin-x64`, `darwin-arm64` and `win32-x64`):
+
+```sh
+tag=cache-cli-v30.1.0
+archive=ifc-build-cache-linux-x64.tar.gz
+gh attestation verify "$archive" --repo LTplus-AG/ifc-lite \
+  --signer-workflow LTplus-AG/ifc-lite/.github/workflows/cache-cli-binaries.yml \
+  --source-ref "refs/tags/$tag"
+```
+
+GitHub CLI retrieves the attestation from the public repository by archive digest. The release workflow runs the same verification before uploading the archives. The published `.sha256` sidecar checks transfer integrity. CI consumers must verify the attestation or check the archive against a SHA-256 digest pinned in their own repository, as the `setup-oci-registries` action does for zot and oras.
+
+If a partial upload leaves assets whose digests differ on retry, a maintainer must delete the affected assets from that release and rerun the original release-triggered **Cache CLI Binaries** workflow run. Archive metadata is fixed, but rebuilt binaries can still differ. Remove the matching archive or checksum sidecar if present so the workflow can publish the pair together. For example, with `tag` and `archive` set as above:
+
+```sh
+gh release delete-asset "$tag" "$archive" --repo LTplus-AG/ifc-lite
+gh release delete-asset "$tag" "$archive.sha256" --repo LTplus-AG/ifc-lite
+```
+
+The crate is not published to crates.io. Cargo can build it from a local checkout or directly from this repository.
 
 From a checkout:
 
@@ -30,7 +51,7 @@ A stable Rust toolchain builds the crate. The nightly pinned in `rust-toolchain.
 
 `BinaryCacheReader` rejects a cache whose format version is above its own `FORMAT_VERSION`, with `Unsupported format version`. That check is an upper bound, not a promise that every older cache decodes: [`SPEC.md` §11](https://github.com/LTplus-AG/ifc-lite/blob/main/packages/cache/SPEC.md#11-reader-compatibility-current-reader) lists what a cache from an older format version reads as, and which ones the reader refuses or misreads. The tool writes one format version, that of the commit it was built from, and `ifc-build-cache --help` prints it.
 
-Build the tool from a commit whose format version is not above the `FORMAT_VERSION` that the `@ifc-lite/cache` release in your readers exports. When a format version bump reaches you, upgrade the readers first, then the tool.
+Choose a release or source commit that writes a format version at or below the `FORMAT_VERSION` that the `@ifc-lite/cache` release in your readers exports. When a format version bump reaches you, upgrade the readers first, then the tool.
 
 ## Usage
 
@@ -84,4 +105,4 @@ let stats = build_cache_to_path(&source, "model.ifclite".as_ref(), CacheOptions:
 println!("{} meshes in {} chunks", stats.mesh_count, stats.chunk_count);
 ```
 
-`build_cache(&source, options)` returns the same bytes as a `Vec<u8>` when you need the cache in memory rather than on disk.
+`build_cache(&source, options)` builds the same bytes in memory and returns `Result<(Vec<u8>, CacheStats), CacheError>`: handle the error, then destructure the bytes and stats. Use it when you need the cache in memory rather than on disk.

@@ -70,7 +70,7 @@ try {
 }
 ```
 
-`IfcInputError.code` distinguishes `EMPTY_INPUT`, `INVALID_STEP`, `TRUNCATED_STEP`, `MISSING_DATA`, and `INVALID_ARCHIVE`. The CLI uses the same complete-envelope validation. The existing MCP recovery loader uses `validateStepInput(bytes, label, { envelope: 'signature' })`, which only requires the legacy signature probe and preserves partial-file recovery. A terminator inside a string or comment is not a footer; unterminated lexical input is refused. These checks validate the STEP envelope, not IFC schema conformance. IFCX uses `parseAuto` or `parseIfcx` instead.
+`IfcInputError.code` distinguishes `EMPTY_INPUT`, `INVALID_STEP`, `TRUNCATED_STEP`, `MISSING_DATA`, and `INVALID_ARCHIVE`. `MISSING_DATA` covers both a file with no DATA section and one whose DATA section has content but no record the parser can read; an empty DATA section is an empty model, not an error. `assertParsedEntities(store, bytes, label)` applies that second check to a store from the tolerant parser. The CLI uses the same complete-envelope validation. The existing MCP recovery loader uses `validateStepInput(bytes, label, { envelope: 'signature' })`, which only requires the legacy signature probe and preserves partial-file recovery. A terminator inside a string or comment is not a footer; unterminated lexical input is refused. These checks validate the STEP envelope, not IFC schema conformance. IFCX uses `parseAuto` or `parseIfcx` instead.
 
 `report.completeness` describes record scanning only: `complete` means the scanner reported no refused records, `incomplete` means known records were refused or malformed, and `unknown` means the producer omitted a refusal counter or supplied an invalid count. Unknown is never promoted to complete. `oversizedIdCount` is a count or `null`; `malformedRecordDetected` is a boolean or `null`, because that scanner signal is not an exact malformed-record count. Neither a complete scan nor an empty diagnostic list certifies valid attributes, relationships, or geometry.
 
@@ -95,6 +95,14 @@ across pre-scanned indexes, the browser worker scanner, the WASM byte scanner,
 and the TypeScript tokenizer fallback, then builds an `IfcDataStore` for
 on-demand extraction. `parse()` remains as a compatibility adapter for callers
 that still need the older eager `ParseResult` shape.
+
+For schema detection without building the entity store, pass the STEP bytes and
+their parsed header to `detectSchemaVersion(bytes, parseSourceHeader(bytes))`.
+`schemaFromIdentifier(identifier)` maps one `FILE_SCHEMA` identifier to its
+family (`IFC4X3_ADD2` -> `IFC4X3`). IFC 4.4 drafts (`IFC4X4_DEV_*`,
+`IFC4X4_PREVIEW_*`) read as `IFC4X3`, which 4.4 extends, and the parser reports
+a `schema:` line on `onDiagnostic` for them. All three are exported by
+`@ifc-lite/parser`.
 
 ### Columnar Parsing (Recommended)
 
@@ -178,6 +186,19 @@ the parser uses it only if ready, otherwise it computes the same key itself with
 waiting. Omitting the cell retains ordinary parsing behavior. This optimization
 does not change partial/final source accessor identity or cache keys.
 
+`WorkerParserOptions` also takes `onMemorySnapshot` (the worker's memory
+snapshot when the parse completes), `trace` (a `LoadTrace` that records the
+worker and hydrate spans) and `waitForEntityIndex`. With `waitForEntityIndex`,
+the worker waits for `parser.setEntityIndex(ids, starts, lengths,
+oversizedIdCount?, malformedRecordCount?)` instead of running its own WASM scan;
+pass both counts from the geometry pre-pass so refused records stay reported.
+To use a custom worker script, pass `new WorkerParser({ workerUrl })`, or
+`workerUrl` in a single call's `WorkerParserOptions` (the per-call value wins).
+`@ifc-lite/parser/browser` also exports `prepareSpareParser`,
+`hasSpareParserWorker`, `isSpareParserWorkerWarming` and
+`releaseSpareParserWorker`. A prepared spare worker is taken by the next
+`WorkerParser.parseColumnar` call that has no custom `workerUrl`.
+
 ### Streaming Geometry
 
 For large files, stream geometry progressively using `GeometryProcessor.processStreaming()`:
@@ -252,6 +273,12 @@ console.log(`Name: ${attrs.name}`);
 console.log(`GlobalId: ${attrs.globalId}`);
 console.log(`Description: ${attrs.description}`);
 ```
+
+`extractAllEntityAttributes(store, wallId, { includeDisplaySkipped: true })`
+includes populated attributes such as `GlobalId`, `OwnerHistory`,
+`ObjectPlacement`, and `Representation` in the named attribute list. Entity
+references are returned as numeric STEP IDs. Omit the option to use the
+default display list.
 
 ### Type-Inherited Properties
 
@@ -344,7 +371,8 @@ const format = detectFormat(buffer);  // 'ifc', 'ifcx', 'glb', '3dm', or 'unknow
 `parseAuto` (and every built-in loader — CLI, MCP, the viewer) transparently
 unwraps the buildingSMART `.ifcZIP` container format: a zip archive wrapping
 a single `.ifc`/`.ifcxml` file. Feed it the zip bytes directly — no manual
-unzip step needed:
+unzip step needed. `parseAuto` itself reads only STEP and IFCX, so an archive
+holding an `.ifcxml` entry unwraps and then throws `Unknown file format`:
 
 ```typescript
 import { parseAuto, unwrapIfcZip } from '@ifc-lite/parser';
@@ -356,7 +384,10 @@ const result = await parseAuto(zipBuffer);
 const ifcBuffer = await unwrapIfcZip(zipBuffer);
 ```
 
-`unwrapIfcZip` returns only model bytes. For textured archives, call
+`unwrapIfcZip` returns only model bytes. `unwrapIfcZipView(view)` does the same
+for a `Uint8Array` or Node `Buffer` view. A non-zip view that spans its whole
+backing buffer is returned without a copy; a non-zip sub-range view is copied
+into a buffer of exactly its length. For textured archives, call
 `unwrapIfcZipWithResources`: its `resources` map resolves PNG/JPEG images by
 lowercased basename (first entry wins), while `originalResources` preserves
 each archive path using the same byte arrays. `modelPath` identifies the IFC
@@ -451,10 +482,12 @@ const path = result.idToPath.get(wallId);
 const id = result.pathToId.get(path);
 ```
 
-`spatialHierarchy.getContainingSpace(elementId)` reads the live canonical
-containment index. It resolves a directly contained element or aggregated
+On a STEP store (`IfcDataStore.spatialHierarchy`, whether built by the parser,
+a worker or the server), `spatialHierarchy.getContainingSpace(elementId)` reads
+the live canonical containment index. It resolves a directly contained element or aggregated
 descendant to its nearest containing space, and reflects authored containment
-changes and Undo without rebuilding the hierarchy.
+changes and Undo without rebuilding the hierarchy. The IFCX hierarchy above
+checks direct space membership only.
 
 ## Server-Side Parsing
 
@@ -467,7 +500,7 @@ const client = new IfcServerClient({
   baseUrl: 'http://localhost:3001'
 });
 
-// Parquet format (15x smaller than JSON)
+// Parquet format (much smaller than JSON; see the Performance guide)
 const result = await client.parseParquet(file);
 
 // Streaming for large files (onBatch callback fires per geometry batch)
@@ -486,8 +519,9 @@ For repeated native decoding, caller-owned scratch vectors can be reused with
 `EntityDecoder::get_entity_ref_list_fast_into(entity_id, &mut ids)` and
 `get_polyloop_coords_cached_into(entity_id, &mut coords)`. Each replaces the
 buffer contents and returns `Some(())` on success or `None` with an empty buffer
-on failure. The reference-list helper preserves authored order and duplicates,
-dropping oversized references. The PolyLoop helper preserves coordinate order
+on failure. The reference-list helper preserves authored order and duplicates;
+an item that is not exactly one reference (an ID above `u32::MAX` included)
+refuses the whole list, and an empty list is also `None`. The PolyLoop helper preserves coordinate order
 and rejects the whole loop for missing or oversized point references; points
 already resolved remain in the decoder's existing point cache even on failure.
 Both retain the behavior of their allocating convenience accessors. The caller
@@ -502,6 +536,9 @@ interface ParseOptions {
 
   // Diagnostic message callback
   onDiagnostic?: (message: string) => void;
+
+  // Record-scan coverage report (the same report parseModel returns)
+  onScanReport?: (report: import('@ifc-lite/parser').EntityScanReport) => void;
 
   // Optional IfcAPI instance for WASM-accelerated entity scanning
   wasmApi?: WasmScanApi;
@@ -541,12 +578,12 @@ interface IfcDataStore {
   entityCount: number;
   parseTime: number;
 
-  // Raw source (for on-demand parsing)
-  source: Uint8Array;
+  // Raw source (for on-demand parsing): an accessor over the bytes, not a resident Uint8Array
+  source: import('@ifc-lite/parser').IfcSourceBytes;
 
   // Entity index
   entityIndex: {
-    byId: Map<number, EntityRef>;      // expressId -> EntityRef
+    byId: import('@ifc-lite/parser').EntityByIdIndex; // expressId -> EntityRef (a Map or a CompactEntityIndex)
     byType: Map<string, number[]>;     // type -> [expressId, ...]
   };
 
@@ -573,8 +610,9 @@ Source-empty server stores can provide `resolvedClassifications`, an optional ma
 
 `ColumnarEntityIndex::from_owned_columns(ids, starts, lengths)` consumes three
 `Vec<u32>` columns. Like the borrowed `from_columns` constructor, it sorts when
-needed, keeps the last input occurrence of duplicate IDs, and returns an empty
-index for empty or mismatched columns. Already sorted, unique columns retain
+needed, keeps the last input occurrence of duplicate IDs, returns an empty
+index for empty columns, and returns `Err(ColumnLengthMismatch)` when the three
+columns differ in length. Already sorted, unique columns retain
 their existing allocations. Use `from_columns` when the caller must keep owning
 its input vectors.
 
@@ -617,8 +655,9 @@ const storeyId = hierarchy.elementToStorey.get(wallId);
 
 ## Schema Support
 
-IFC2X3, IFC4 and IFC4X3 are parsed with the same pipeline; the runtime schema
-registry itself is generated from IFC4. IFC5 (IFCX) support is a separate,
+IFC2X3, IFC4 and IFC4X3 are parsed with the same pipeline. `SCHEMA_REGISTRY`
+is generated from IFC4; `getSchemaRegistryForVersion('IFC2X3' | 'IFC4' |
+'IFC4X3')` returns the generated runtime registry for each of the three. IFC5 (IFCX) support is a separate,
 beta code path (`@ifc-lite/ifcx`) not covered by the entity tables below.
 
 Per-entity support for IFC2X3/IFC4/IFC4X3 — whether each concrete class is
@@ -710,9 +749,10 @@ import {
 } from '@ifc-lite/parser';
 
 // Pass a ParseResult's entity maps (`parser.parse`), not the columnar store.
+// It always returns an object; hasGeoreference says whether the model has one.
 const georef = extractGeoreferencing(parseResult.entities, parseResult.entityIndex.byType);
 
-if (georef) {
+if (georef.hasGeoreference) {
   console.log(`CRS: ${georef.projectedCRS?.name}`);
   console.log(`Eastings: ${georef.mapConversion?.eastings}`);
   console.log(`Northings: ${georef.mapConversion?.northings}`);
@@ -741,7 +781,9 @@ const classifications = extractClassifications(parseResult.entities, parseResult
 const codes = getClassificationsForElement(wallId, classifications);
 for (const code of codes) {
   console.log(`${code.identification} - ${code.name}`);
-  // e.g., "Pr_60_10_32 - External walls" (owning system via code.referencedSource)
+  // e.g., "Pr_60_10_32 - External walls". code.referencedSource is the parent
+  // classification or reference; getClassificationPath(code.id, classifications)
+  // walks up to the owning system.
 }
 
 // Group elements by classification
@@ -750,6 +792,29 @@ groups.forEach((elementIds, code) => {
   console.log(`${code}: ${elementIds.length} elements`);
 });
 ```
+
+### Other on-demand readers
+
+`@ifc-lite/parser` exports more store readers than this page walks through.
+Most read one entity from an `IfcDataStore`. The table lists the common ones;
+`packages/parser/src/index.ts` has the full export list:
+
+| Function | Returns |
+|---|---|
+| `extractMaterialsOnDemand(store, entityId, view?)` | The entity's first resolved material (`MaterialInfo`), or `null` |
+| `extractAllMaterialsOnDemand(store, entityId, view?)` | Every material associated with the entity (`MaterialInfo[]`) |
+| `extractMaterialPropertiesOnDemand(store, entityId, view?)` | Property sets of the entity's materials, one group per material (`MaterialPsetGroup[]`) |
+| `buildMaterialUsageIndex(store)` | For each base `IfcMaterial`, the elements that use it (`Map<number, MaterialUsage>`) |
+| `extractExactRelatedIds(store, entityId, relationshipType, direction)` | The ids related through one relationship type, in either direction (`number[]`) |
+| `extractGroupAssignmentFactorOnDemand(store, groupId, memberId)` | The `Factor` of an `IfcRelAssignsToGroupByFactor` assignment, or `undefined` |
+| `extractGeoreferencingOnDemand(store)` | The model's georeferencing (`GeoreferenceInfo`), or `null` |
+| `extractRelationshipsOnDemand(store, entityId)` | The entity's relationships (`EntityRelationships`) |
+| `extractDocumentsOnDemand(store, entityId, view?)` | Associated documents (`DocumentInfo[]`) |
+| `extractGroupMembersOnDemand(store, groupId)` | The members of a group (`GroupMember[]`) |
+| `extractTypeEntityOwnProperties(store, typeEntityId, view?)` | A type's own property sets, the property counterpart of `extractTypeEntityOwnQuantities` |
+| `mergeInheritedQuantitySets(ownSets, inheritedSets)` | Occurrence quantity sets merged over inherited ones, the quantity counterpart of `mergeInheritedPropertySets` |
+| `extractProjectUnits(source, entityIndex, projectId?)` | The project's unit assignment, read from source bytes without a full store |
+| `extractCostOnDemand(store, options?)` | The 5D cost graph (`CostGraphExtraction`) |
 
 ## Error Handling
 
@@ -761,8 +826,12 @@ const parser = new IfcParser();
 try {
   const store = await parser.parseColumnar(buffer);
 } catch (error) {
-  // parseColumnar throws standard Error instances on malformed STEP syntax,
-  // unknown or unsupported schemas, and other parse failures.
+  // parseColumnar is tolerant: a file whose schema does not resolve is read as
+  // IFC4, and malformed records are dropped and reported through onDiagnostic /
+  // onScanReport rather than thrown. parseModel() adds an input check first: it
+  // throws IfcInputError for empty input, a bad IFCZIP archive, a file with no
+  // STEP header, a truncated file (no END-ISO-10303-21;), no DATA section, or a DATA section whose content holds
+  // no readable record. Records inside a valid envelope are still parsed tolerantly; read the returned scan report to judge coverage.
   if (error instanceof Error) {
     console.error(`Parse failed: ${error.message}`);
   } else {
@@ -777,8 +846,10 @@ try {
 |------|----------|--------|-------|
 | `parse()` | Small files, full object access | High | Moderate |
 | `parseColumnar()` | Most use cases | Low | Fast |
-| `GeometryProcessor.processStreaming()` | Large files (>50MB) | Very Low | Progressive |
+| `GeometryProcessor.processStreaming()` | Large files | Very Low | Progressive |
 | Server | Production, caching | Server-side | Fastest (cached) |
+
+For measured numbers, see the [Performance guide](performance.md).
 
 ### Performance Tips
 
@@ -786,7 +857,6 @@ try {
 2. **Use on-demand properties** - Don't pre-load all properties
 3. **Use workers** - Import from `@ifc-lite/parser/browser` for non-blocking
 4. **Use server for large files** - Parallel processing and caching
-5. **Filter entity types** - Exclude IFCSPACE, IFCOPENINGELEMENT if not needed
 
 ## Multi-Model Loading
 
@@ -905,10 +975,12 @@ function verifiedCurrentTypeQuantities(store: IfcDataStore, expressId: number, v
 ```
 
 When a quantity's `Unit` is unset, its raw value uses the current project's
-`UnitsInContext`. `readCurrentProjectUnits(store, view, projectId?)` follows the
-current project, unit assignment and canonical unit dependencies. The optional
-project id selects an owning project; omission keeps the canonical default-project
-convention. Available results hold a `ProjectUnits` resolver. Unreadable, deleted,
+`UnitsInContext`. `readCurrentProjectUnits(store, view?, projectId?)` follows the
+current project, unit assignment and canonical unit dependencies. Omit the view
+to validate units from the saved IFC. A saved unset `UnitsInContext` uses SI
+defaults, while an explicit clear in the live view makes the context unavailable.
+The optional project id selects an owning project. Omission keeps the canonical
+default-project convention. Available results hold a `ProjectUnits` resolver. Unreadable, deleted,
 unsupported, cyclic or oversized contexts yield `value: null` and an explicit
 unavailable reason. Preserve that coverage instead of substituting the source
 snapshot or interpreting a raw occurrence quantity as SI. These current reads

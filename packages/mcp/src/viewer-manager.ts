@@ -26,6 +26,7 @@ import {
   createStreamingViewerAdapter,
   createStreamingVisibilityAdapter,
   startViewerServer,
+  viewerUrl,
 } from '@ifc-lite/viewer-core';
 import { EntityNode } from '@ifc-lite/query';
 import type { LoadedModel } from './context.js';
@@ -83,7 +84,7 @@ export class ViewerManager {
     if (!this.server) return null;
     return {
       port: this.port,
-      url: `http://localhost:${this.port}/`,
+      url: viewerUrl(this.port, '/'),
       modelId: this.modelId,
       startedAt: this.startedAt,
       clientCount: this.server.clientCount(),
@@ -138,7 +139,6 @@ export class ViewerManager {
     if (this.server) {
       try { this.server.close(); } catch (err) {
         // Server already disposed — surface for diagnostics, then move on.
-        // eslint-disable-next-line no-console
         console.error('[viewer-manager] close error', err);
       }
     }
@@ -166,7 +166,7 @@ export class ViewerManager {
   /** Send a one-off command via the viewer's REST API. */
   async sendCommand(action: string, payload: Record<string, unknown> = {}): Promise<void> {
     if (!this.server) throw new Error('Viewer is not open. Call viewer_open first.');
-    const res = await fetch(`http://localhost:${this.port}/api/command`, {
+    const res = await fetch(viewerUrl(this.port, '/api/command'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, ...payload }),
@@ -188,7 +188,6 @@ export class ViewerManager {
     const signal = this.sseAbort.signal;
     void this.consumeSse(signal).catch((err: unknown) => {
       if ((err as { name?: string }).name === 'AbortError') return;
-      // eslint-disable-next-line no-console
       console.error('[viewer-manager] SSE error', err);
     }).finally(() => {
       if (this.sseAbort?.signal === signal) this.listeningToEvents = false;
@@ -196,14 +195,13 @@ export class ViewerManager {
   }
 
   private async consumeSse(signal: AbortSignal): Promise<void> {
-    const url = `http://localhost:${this.port}/events`;
+    const url = viewerUrl(this.port, '/events');
     const res = await fetch(url, { signal, headers: { Accept: 'text/event-stream' } });
     if (!res.body || signal.aborted) return;
     this.listeningToEvents = true;
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -236,7 +234,6 @@ export class ViewerManager {
       // is server-controlled and can repeat at frame frequency.
       if (!this.sseParseWarned) {
         this.sseParseWarned = true;
-        // eslint-disable-next-line no-console
         console.warn(
           '[viewer-manager] SSE frame failed to parse as JSON; dropping it (further occurrences this session are suppressed)',
           err,
@@ -266,7 +263,6 @@ export class ViewerManager {
         // viewer-client controlled and can repeat quickly.
         if (!this.globalIdWarned) {
           this.globalIdWarned = true;
-          // eslint-disable-next-line no-console
           console.warn(
             '[viewer-manager] globalId enrichment failed; reporting selection without globalId (further occurrences this session are suppressed)',
             err,
@@ -283,7 +279,6 @@ export class ViewerManager {
     for (const listener of this.listeners) {
       try { listener(this.currentSelection, model); }
       catch (err) {
-        // eslint-disable-next-line no-console
         console.error('[viewer-manager] listener error', err);
       }
     }

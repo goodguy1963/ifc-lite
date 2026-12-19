@@ -141,7 +141,7 @@ export function writeSourceEntityLines(
     const source = ctx.dataStore.source;
     // Structural conversion adds records: load configurations, 'Causes' relationships, property sets.
     if (pass.converting) pass.enums.structural.ids = ctx.propertySetContext().allocateExpressId;
-
+    if (pass.converting) pass.enums.curves.ids = ctx.propertySetContext().allocateExpressId; // #12611, the polylines' points
     // Extract existing entities from source. The effective index has already
     // dropped everything the overlay tombstoned, so there is no separate
     // deleted check to forget here.
@@ -251,6 +251,7 @@ export function writeSourceEntityLines(
       if (mayNameOmittedRefs && effectiveRelType.startsWith('IFCREL')) {
         const filtered = filterHiddenRefsFromRelationshipLine(nextEntityText, isOmittedFromOutput);
         if (filtered === null) {
+          pass.enums.boundaries.noteWithheldReferrer(expressId);
           pass.warnings.push(ctx.relationshipWithheldWarning(expressId, displayRelType));
           continue;
         }
@@ -274,6 +275,7 @@ export function writeSourceEntityLines(
         // replaced (#5262).
         const filtered = filterHiddenRefsFromRelationshipLine(nextEntityText, isOmittedFromOutput, pass.sourceSchema);
         if (filtered === null) {
+          pass.enums.boundaries.noteWithheldReferrer(expressId);
           pass.warnings.push(styleEntityWithheldWarning(expressId, displayRelType));
           continue;
         }
@@ -311,6 +313,15 @@ export function writeSourceEntityLines(
         );
       }
 
+      if (pass.filterRetypedAssignment && effectiveRelType === 'IFCRELDEFINESBYTYPE') {
+        const filtered = pass.filterRetypedAssignment(nextEntityText, expressId, pass.warnings);
+        if (filtered === null) {
+          pass.omittedTypeAssignments.add(expressId);
+          continue;
+        }
+        nextEntityText = filtered;
+      }
+
       // Past every branch that can withhold this line, so the pipeline's own
       // reports are now true statements about a record this pass is writing.
       pass.warnings.push(...mutationWarnings);
@@ -341,6 +352,7 @@ export function writeSourceEntityLines(
     }
     // IFC2X3 requires an OwnerHistory on the rooted records added there.
     pass.entities.push(...pass.enums.structural.added().map((line) => (pass.schema === 'IFC2X3' ? pass.slotFill.apply(line) : line)));
+    for (const line of pass.enums.curves.added()) pass.entities.push(line); // #12611: the points the polylines name
   }
 }
 

@@ -154,7 +154,7 @@ describe.skipIf(!wasmAvailable)('floor plan parity on real models', () => {
       expect(row.interiorTextsOnObstacles, where).toBe(0);
     }
     const ground = dimensionRows.find((r) => r.fixture === 'AC20-FZK-Haus' && r.storey === 'Erdgeschoss');
-    expect(ground?.exteriorOpenings).toBe(10);
+    expect(ground?.exteriorOpenings).toBe(11);
     expect(ground?.spacesLabelled).toBe(6);
   });
 });

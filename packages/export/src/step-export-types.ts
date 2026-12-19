@@ -19,6 +19,7 @@
  * anything new should be routed through.
  */
 
+import type { RetypedAssignmentFilter } from './step-retype-type-link.js';
 import type { StyleFlatten } from './schema-style-flatten.js';
 import type { IfcAttributeValue, IfcSourceHeader } from '@ifc-lite/parser';
 import type { PropertySet, QuantitySet } from '@ifc-lite/data';
@@ -341,6 +342,8 @@ export interface ExportPass {
   readonly overlayActive: boolean;
 
   // ---- indexes and ledgers ----
+  readonly omittedTypeAssignments: Set<number>;
+  readonly filterRetypedAssignment?: RetypedAssignmentFilter;
   readonly effective: EffectiveEntityIndex;
   readonly modifications: ModificationLedger;
   /** Widened from the imported `InPlaceNominees` (whose sets are readonly)
@@ -354,7 +357,7 @@ export interface ExportPass {
   // ---- the collection passes' output ----
   readonly modifiedEntities: Set<number>;
   readonly modifiedAttributes: Map<number, Map<string, string>>;
-  readonly newPropertySets: Array<{ entityId: number; psets: PropertySet[]; sourceMembers?: ReadonlyMap<string, ReadonlyMap<string, number>> }>; // set → property → reusable source atom (#5794)
+  readonly newPropertySets: Array<{ entityId: number; psets: PropertySet[]; sourceMembers?: ReadonlyMap<string, ReadonlyMap<string, number>>; sourceUnits?: ReadonlyMap<string, ReadonlyMap<string, number>> }>; // set → property → reusable source atom (#5794); set → edited property → its source Unit
   readonly newQuantitySets: Array<{ entityId: number; qsets: QuantitySet[]; sourceSets?: readonly (TypeQuantitySource | undefined)[] }>;
   readonly typeOwnedQuantityIdsByEntity: Map<number, Map<number, number | null>>;
   readonly addedTypeOwnedQuantityIds: Map<number, number[]>;

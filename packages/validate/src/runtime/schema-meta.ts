@@ -13,7 +13,7 @@ export type SimpleTypeName = 'REAL' | 'INTEGER' | 'NUMBER' | 'BOOLEAN' | 'LOGICA
 export type TypeRef =
   | { k: 'simple'; name: SimpleTypeName; width?: number; fixed?: boolean }
   | { k: 'named'; name: string }
-  | { k: 'aggregate'; kind: 'LIST' | 'SET' | 'BAG' | 'ARRAY'; low: number; high?: number; unique: boolean; optional: boolean; of: TypeRef }
+  | { k: 'aggregate'; kind: 'LIST' | 'SET' | 'BAG' | 'ARRAY' | 'AGGREGATE'; low?: number; high?: number; unique: boolean; optional: boolean; of: TypeRef }
   | { k: 'generic' };
 
 export interface AttributeMeta {
@@ -26,6 +26,7 @@ export interface InverseMeta {
   name: string;
   entity: string;
   forAttribute: string;
+  forGroup?: string;
   aggregate?: 'SET' | 'BAG';
   low: number;
   high?: number;
@@ -40,10 +41,13 @@ export interface EntityMeta {
   name: string;
   abstract: boolean;
   supertype?: string;
+  supertypes?: string[];
   /** Explicit attributes this entity introduces, in STEP order. */
   attributes: AttributeMeta[];
   /** Inherited explicit attributes this entity redeclares with a narrower type. */
   retyped?: Record<string, AttributeMeta>;
+  /** Local redeclared name to the qualified supertype attribute, including RENAMED roles. */
+  redeclares?: Record<string, string>;
   /** Inherited explicit attributes this entity redeclares as DERIVE (STEP `*`). */
   derivedRedeclarations?: string[];
   /** DERIVE attributes this entity introduces (not redeclarations). */
@@ -68,7 +72,8 @@ export interface SchemaMeta {
 export type EntityRuleFn = (self: EntityInstance, m: Model) => Value;
 export type TypeRuleFn = (self: Value, m: Model) => Value;
 export type DerivedFn = (self: EntityInstance, m: Model) => Value;
-export type GlobalRuleFn = (m: Model) => Array<[label: string, result: Value]>;
+type GlobalLabelResult = [label: string, result: Value];
+export type GlobalRuleFn = (m: Model, evaluate?: (label: string, check: () => Value) => GlobalLabelResult) => GlobalLabelResult[];
 
 export interface CompiledRule<F> {
   label: string;
@@ -77,7 +82,7 @@ export interface CompiledRule<F> {
 }
 
 export interface UnsupportedRule {
-  scope: 'entity' | 'type' | 'derived' | 'global' | 'function';
+  scope: 'entity' | 'type' | 'derived' | 'global' | 'function' | 'schema';
   owner: string;
   label: string;
   reason: string;

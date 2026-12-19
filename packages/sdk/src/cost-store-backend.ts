@@ -42,8 +42,7 @@ export interface CostStoreModelResolution {
   ownerHistoryId: number | null;
   /** Peer scopes used when deriving collision-free authored product GUIDs. */
   globalIdScopes?: import('@ifc-lite/create').ElementSplitOptions['globalIdScopes'];
-  /** Seeded randomness for every GlobalId authored through this resolution
-   *  (see `SpatialAnchor.guidRandom`); omit for the platform CSPRNG. */
+  /** Seeded randomness for GlobalIds authored through this resolution; see `SpatialAnchor.guidRandom`. */
   guidRandom?: import('@ifc-lite/encoding').RandomSource;
 }
 

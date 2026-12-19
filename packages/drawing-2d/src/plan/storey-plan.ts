@@ -16,7 +16,8 @@ import { PLAN_ELEMENT_FILTER, selectDrawableMeshes, type DrawingElementFilter } 
 import { DEFAULT_PLAN_CUT_HEIGHT, storeyCutElevation, type StoreyCutFrame } from './storey-frame.js';
 import { buildOpeningSymbols } from './opening-symbols.js';
 import { buildSpaceAnnotations } from './space-annotations.js';
-import type { PlanLabel, PlanOpeningInfo, PlanSymbol } from './plan-types.js';
+import type { PlanOpeningInfo, PlanSymbol } from '../symbols/opening-symbols.js';
+import type { PlanLabel, PlanRoomSymbol } from './plan-types.js';
 import { buildPlanDimensions, planDimensionGraphics } from './dimensions/chains.js';
 import type { PlanDimensionOptions } from './dimensions/types.js';
 
@@ -82,23 +83,24 @@ export async function generateStoreyPlan(meshes: readonly MeshData[], options: S
     generator.dispose();
   }
 
+  const rooms: PlanRoomSymbol[] = [];
   const labels: PlanLabel[] = [];
   if (options.spaces) {
     const spaces = selectDrawableMeshes(meshes, { includeTypes: ['IfcSpace'] });
-    const rooms = buildSpaceAnnotations(spaces, { plane: config.plane, labels: options.spaces.labels, storeyElements: options.storeyElements });
-    symbols.push(...rooms.symbols);
-    labels.push(...rooms.labels);
+    const annotated = buildSpaceAnnotations(spaces, { plane: config.plane, labels: options.spaces.labels, storeyElements: options.storeyElements });
+    rooms.push(...annotated.symbols);
+    labels.push(...annotated.labels);
   }
 
-  const planDimensions = options.dimensions ? buildPlanDimensions({ ...drawing, planSymbols: symbols, planLabels: labels }, options.dimensions) : [];
+  const planDimensions = options.dimensions ? buildPlanDimensions({ ...drawing, planSymbols: symbols, planRooms: rooms, planLabels: labels }, options.dimensions) : [];
 
   let bounds = drawing.bounds;
-  const symbolLines: Line2D[] = symbols.flatMap((s) => s.lines);
+  const symbolLines: Line2D[] = [...symbols, ...rooms].flatMap((s) => s.lines);
   for (const line of symbolLines) bounds = boundsExtendLine(bounds, line);
   for (const label of labels) bounds = boundsExtendPoint(bounds, label.position);
   for (const graphic of planDimensionGraphics(planDimensions, { paperScale: config.scale, format: options.dimensions?.format })) {
     for (const [start, end] of [...graphic.lines, ...graphic.ticks]) bounds = boundsExtendLine(bounds, { start, end });
     bounds = boundsExtendPoint(bounds, graphic.text.at);
   }
-  return { ...drawing, planSymbols: symbols, planLabels: labels, planDimensions, bounds };
+  return { ...drawing, planSymbols: symbols, planRooms: rooms, planLabels: labels, planDimensions, bounds };
 }

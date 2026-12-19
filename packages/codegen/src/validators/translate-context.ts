@@ -23,10 +23,17 @@ export type ScopeKind = 'entity' | 'type' | 'function' | 'rule';
 export class Scope {
   private readonly vars = new Map<string, Variable>();
 
-  constructor(readonly kind: ScopeKind, readonly entity?: EntityDecl, readonly parent?: Scope) {}
+  constructor(
+    readonly kind: ScopeKind,
+    readonly entity?: EntityDecl,
+    readonly parent?: Scope,
+    /** The innermost enclosing REPEAT; a SKIP in it names `label`, assigned on first use. */
+    readonly loop?: { label?: string },
+    readonly returnType?: TypeSpec,
+  ) {}
 
-  child(): Scope {
-    return new Scope(this.kind, this.entity, this);
+  child(loop = this.loop): Scope {
+    return new Scope(this.kind, this.entity, this, loop, this.returnType);
   }
 
   define(name: string, js: string, type?: TypeSpec): Variable {
@@ -44,6 +51,8 @@ export class Scope {
 export class TranslateContext {
   /** Module-level constants (enumeration literals), name -> initialiser. */
   readonly constants = new Map<string, string>();
+  /** Qualified upper name -> the failed declaration in EXPRESS spelling. */
+  readonly failedDerived = new Map<string, string>();
   /** Functions the expression being translated calls (upper names). */
   calls = new Set<string>();
   private counter = 0;
@@ -54,8 +63,21 @@ export class TranslateContext {
     readonly unsupportedFunctions: Map<string, string>,
   ) {}
 
+  /** A reference to a derived attribute that did not compile makes the referring rule unsupported too. */
+  checkDerived(upper: string, entity?: EntityDecl, group?: string): void {
+    if (!this.failedDerived.size) return;
+    let failed: string | undefined;
+    if (entity) {
+      const role = this.index.attribute(entity, upper, group);
+      if (role) failed = this.failedDerived.get(`${role.owner.name}.${role.attribute.name}`.toUpperCase());
+    } else {
+      for (const [name, reason] of this.failedDerived) if (name.endsWith('.' + upper)) { failed = reason; break; }
+    }
+    if (failed) throw new UnsupportedConstruct(`depends on derived attribute ${failed}, which did not compile`);
+  }
+
   fresh(prefix: string): string {
-    return `${prefix}${++this.counter}`;
+    return `${prefix}_${++this.counter}`;
   }
 
   enumLiteral(item: string): string {

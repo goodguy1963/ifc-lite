@@ -23,6 +23,7 @@ import {
 } from '@ifc-lite/drawing-2d';
 import type { Dimension2D } from '@/store/slices/drawing2DDimensions';
 import { pdfRotatedTextStart } from './pdf-text-placement';
+import { toStandardFontText } from '@/lib/document/standard-font-text';
 
 /** DXF layer for dimension lines, ticks and values. */
 export const DIMENSION_DXF_LAYER = 'IFC-DIMENSIONS';
@@ -55,9 +56,14 @@ export function drawDimensionsPdf(doc: jsPDF, graphics: readonly DimensionGraphi
     stroke(g.ticks, DIMENSION_STROKE_MM.tick);
     const t = placeDimensionText(g.text, map);
     doc.setFontSize(t.size * PT_PER_MM);
-    const start = pdfRotatedTextStart(t, (t.angleDeg * Math.PI) / 180, doc.getTextWidth(g.text.value), t.size,
+    // jsPDF applies `align`/`baseline` along the page axes, not along a
+    // rotated baseline, so place the start of the baseline centred along it
+    // and half a cap height down across it.
+    const label = toStandardFontText(g.text.value).text;
+    const start = pdfRotatedTextStart(t, (t.angleDeg * Math.PI) / 180, doc.getTextWidth(label), t.size,
       'center', 'middle');
-    doc.text(g.text.value, start.x, start.y, { angle: -t.angleDeg });
+    // jsPDF angles turn counter-clockwise as seen on the page.
+    doc.text(label, start.x, start.y, { angle: -t.angleDeg });
   }
   doc.restoreGraphicsState();
 }

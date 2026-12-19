@@ -19,6 +19,7 @@ import { bottomPanelFlags } from '@/lib/panels/bottom-panels';
 import { closeAllPanelWindows } from '@/services/panel-windows';
 import { WALK_MOVEMENT_KEYS, eventKey, isTextEditingElement } from '@/lib/keyboard-event';
 import { bindModelWorkspaceKeys } from '@/lib/commands/modeling/keys-workspace';
+import { disarmWalkStartPick, walkStartStore } from '@/components/viewer/walk/walkStart';
 import {
   executeBasketIsolate, executeBasketAdd,
   executeBasketRemove, executeBasketSaveView,
@@ -40,6 +41,7 @@ function escapeGlobal(closeAll: boolean): void {
     state.setRightPanelCollapsed(false);
   }
   if (state.activeTool !== 'select') state.setActiveTool('select', 'esc');
+  else if (walkStartStore.isArmed()) disarmWalkStartPick();
   else state.clearEntitySelection();
 }
 
@@ -150,6 +152,7 @@ const RUNNERS: readonly [KeyCommandId, CommandRun][] = [
   ['measure.cancel', cancelMeasurement],
   ['measure.finish', finishMeasurement],
   ['measure.toggleSnap', () => { useViewerStore.getState().toggleSnap(); }],
+  ['measure.toggleXray', () => { useViewerStore.getState().toggleSnapXray(); }],
   ['section.previousPlane', () => stepSectionPlane(-1)],
   ['section.nextPlane', () => stepSectionPlane(1)],
   ['selection.escape', () => { escapeGlobal(false); }],
@@ -161,6 +164,7 @@ const TOOL_CONTEXT: Partial<Record<KeyCommandId, string>> = {
   'measure.cancel': 'measure',
   'measure.finish': 'measure',
   'measure.toggleSnap': 'measure',
+  'measure.toggleXray': 'measure',
   'section.previousPlane': 'section',
   'section.nextPlane': 'section',
 };

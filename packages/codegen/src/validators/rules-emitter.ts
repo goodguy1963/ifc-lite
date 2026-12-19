@@ -16,7 +16,7 @@ import { StatementTranslator } from './stmt-translator.js';
 import { Scope, TranslateContext, UnsupportedConstruct } from './translate-context.js';
 
 export interface UnsupportedEntry {
-  scope: 'entity' | 'type' | 'derived' | 'global' | 'function';
+  scope: 'entity' | 'type' | 'derived' | 'global' | 'function' | 'schema';
   owner: string;
   label: string;
   reason: string;
@@ -33,14 +33,9 @@ function reasonOf(e: unknown): string {
   throw e;
 }
 
-interface CompiledFunction {
-  source: string;
-  calls: Set<string>;
-}
-
-function compileFunctions(index: SchemaIndex, ctx: TranslateContext, stmts: StatementTranslator): Map<string, CompiledFunction> {
+function compileFunctions(index: SchemaIndex, ctx: TranslateContext, stmts: StatementTranslator): Map<string, string> {
   const unsupported = ctx.unsupportedFunctions;
-  const compiled = new Map<string, CompiledFunction>();
+  const compiled = new Map<string, { source: string; calls: Set<string> }>();
   for (const fn of index.schema.functions) {
     ctx.calls = new Set();
     try {
@@ -59,39 +54,42 @@ function compileFunctions(index: SchemaIndex, ctx: TranslateContext, stmts: Stat
       changed = true;
     }
   }
-  return compiled;
-}
-
-/** Upper names of the functions `roots` call, directly or through another compiled function. */
-function reachableFunctions(roots: ReadonlySet<string>, functions: ReadonlyMap<string, CompiledFunction>): Set<string> {
-  const reached = new Set<string>();
-  const pending = [...roots];
-  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
-    if (reached.has(name)) continue;
-    reached.add(name);
-    pending.push(...(functions.get(name)?.calls ?? []));
-  }
-  return reached;
+  return new Map([...compiled].map(([k, v]) => [k, v.source]));
 }
 
 function indent(text: string, pad: string): string {
   return text.split('\n').map((l, i) => (i === 0 ? l : pad + l)).join('\n');
 }
 
+/**
+ * A FUNCTION, or a DERIVE declared earlier, can read a DERIVE that only fails
+ * later in the pass. Compile again with the failed DERIVEs known up front until
+ * the set stops growing; the bundled schemas have none, so one pass.
+ */
 export function compileRules(index: SchemaIndex, header: string, runtimeImport: string): RuleCompilation {
+  let known = new Map<string, string>();
+  for (;;) {
+    const pass = compilePass(index, header, runtimeImport, known);
+    if (pass.failedDerived.size === known.size) return pass.compilation;
+    known = pass.failedDerived;
+  }
+}
+
+function compilePass(
+  index: SchemaIndex, header: string, runtimeImport: string, knownFailedDerived: Map<string, string>,
+): { compilation: RuleCompilation; failedDerived: Map<string, string> } {
   const unsupportedFunctions = new Map<string, string>();
   const ctx = new TranslateContext(index, unsupportedFunctions);
+  for (const [name, qualified] of knownFailedDerived) ctx.failedDerived.set(name, qualified);
   const expr = new ExpressionTranslator(ctx);
   const stmts = new StatementTranslator(expr);
   const functions = compileFunctions(index, ctx, stmts);
-  const roots = new Set<string>();
-  const tracked = (translate: () => string): string => {
-    ctx.calls = new Set();
-    const source = translate();
-    for (const call of ctx.calls) roots.add(call);
-    return source;
-  };
-  const unsupported: UnsupportedEntry[] = [];
+  const unsupported: UnsupportedEntry[] = index.schema.skipped.map(({ kind, name }) => ({
+    scope: 'schema', owner: index.schema.name, label: name || kind, reason: `${kind} declaration is not evaluated`,
+  }));
+  for (const label of index.unsupportedBounds) {
+    unsupported.push({ scope: 'schema', owner: index.schema.name, label, reason: 'bound is not a supported constant integer expression' });
+  }
   const counts: RuleCompilation['counts'] = {
     entity: { total: 0, compiled: 0 }, type: { total: 0, compiled: 0 }, derived: { total: 0, compiled: 0 },
     global: { total: 0, compiled: 0 }, function: { total: index.schema.functions.length, compiled: functions.size },
@@ -102,28 +100,24 @@ export function compileRules(index: SchemaIndex, header: string, runtimeImport: 
   }
 
   const derived: string[] = [];
-  const failedDerived = new Map<string, string>();
   for (const e of index.schema.entities) {
     for (const d of e.derived) {
       counts.derived.total++;
       try {
-        derived.push(`    ${JSON.stringify(`${e.name}.${d.redeclares?.attribute ?? d.name}`)}: (self: r.EntityInstance, m: r.Model): r.Value => ${tracked(() => expr.translate(d.expr, new Scope('entity', e)))},`);
+        const value = expr.translate(d.expr, new Scope('entity', e));
+        derived.push(`    ${JSON.stringify(`${e.name}.${d.name}`)}: (self: r.EntityInstance, m: r.Model): r.Value => ${stmts.aggregateResult(value, d.type, true)},`);
         counts.derived.compiled++;
       } catch (err) {
         const reason = reasonOf(err);
-        failedDerived.set(d.name.toUpperCase(), `${e.name}.${d.name}`);
+        ctx.failedDerived.set(`${e.name}.${d.name}`.toUpperCase(), `${e.name}.${d.name}`);
         unsupported.push({ scope: 'derived', owner: e.name, label: d.name, reason });
       }
     }
   }
-  const dependsOnFailedDerived = (source: string): string | undefined => {
-    for (const [upper, qualified] of failedDerived) if (new RegExp(`\\b${upper}\\b`, 'i').test(source)) return qualified;
-    return undefined;
-  };
 
   const entityRules: string[] = [];
   for (const e of index.schema.entities) {
-    const rules = entityRuleSources(e, (w) => tracked(() => expr.translate(w.expr, new Scope('entity', e))), dependsOnFailedDerived, unsupported, counts);
+    const rules = entityRuleSources(e, expr, unsupported, counts);
     if (rules.length) entityRules.push(`    ${JSON.stringify(e.name)}: [\n${rules.join('\n')}\n    ],`);
   }
 
@@ -133,7 +127,7 @@ export function compileRules(index: SchemaIndex, header: string, runtimeImport: 
     for (const w of t.where) {
       counts.type.total++;
       try {
-        rules.push(`      { label: ${JSON.stringify(w.label)}, source: ${JSON.stringify(w.source)}, check: (self: r.Value, m: r.Model): r.Value => ${tracked(() => expr.translate(w.expr, new Scope('type')))} },`);
+        rules.push(`      { label: ${JSON.stringify(w.label)}, source: ${JSON.stringify(w.source)}, check: (self: r.Value, m: r.Model): r.Value => ${expr.translate(w.expr, new Scope('type'))} },`);
         counts.type.compiled++;
       } catch (err) {
         unsupported.push({ scope: 'type', owner: t.name, label: w.label, reason: reasonOf(err) });
@@ -145,26 +139,34 @@ export function compileRules(index: SchemaIndex, header: string, runtimeImport: 
   const globalRules: string[] = [];
   for (const rule of index.schema.rules) {
     counts.global.total += rule.where.length;
+    const supported: typeof rule.where = [];
+    let run: string;
     try {
-      const run = tracked(() => stmts.ruleSource(rule));
-      const labels = rule.where.map((w) => `{ label: ${JSON.stringify(w.label)}, source: ${JSON.stringify(w.source)} }`);
-      globalRules.push(`    { name: ${JSON.stringify(rule.name)}, appliesTo: ${JSON.stringify(rule.appliesTo.map((a) => index.canonical(a) ?? a))}, rules: [${labels.join(', ')}], run: ${indent(run, '  ')} },`);
-      counts.global.compiled += rule.where.length;
+      run = stmts.ruleSource(rule, (w, compile) => {
+        try {
+          const value = compile();
+          supported.push(w);
+          return [value];
+        } catch (err) {
+          unsupported.push({ scope: 'global', owner: rule.name, label: w.label, reason: reasonOf(err) });
+          return [];
+        }
+      });
     } catch (err) {
       const reason = reasonOf(err);
       for (const w of rule.where) unsupported.push({ scope: 'global', owner: rule.name, label: w.label, reason });
+      continue;
     }
+    if (!supported.length) continue;
+    const labels = supported.map((w) => `{ label: ${JSON.stringify(w.label)}, source: ${JSON.stringify(w.source)} }`);
+    globalRules.push(`    { name: ${JSON.stringify(rule.name)}, appliesTo: ${JSON.stringify(rule.appliesTo.map((a) => index.canonical(a) ?? a))}, rules: [${labels.join(', ')}], run: ${indent(run, '  ')} },`);
+    counts.global.compiled += supported.length;
   }
 
-  const reached = reachableFunctions(roots, functions);
-  const fnSources = index.schema.functions
-    .filter((f) => reached.has(f.name.toUpperCase()))
-    .map((f) => functions.get(f.name.toUpperCase())?.source)
-    .filter((s): s is string => !!s);
-  const body = [fnSources, entityRules, typeRules, derived, globalRules].flat().join('\n');
-  const constants = [...ctx.constants].filter(([name]) => new RegExp(`\\b${name}\\b`).test(body)).map(([name, init]) => `const ${name} = ${init};`);
+  const constants = [...ctx.constants].map(([name, init]) => `const ${name} = ${init};`);
+  const fnSources = index.schema.functions.map((f) => functions.get(f.name.toUpperCase())).filter((s): s is string => !!s);
   const source = `${header}
-import * as r from '${runtimeImport}';
+import * as r from ${JSON.stringify(runtimeImport)};
 
 ${constants.join('\n')}
 
@@ -186,13 +188,12 @@ ${globalRules.join('\n')}
   unsupported: ${JSON.stringify(unsupported, null, 1).replace(/\n/g, '\n  ')},
 };
 `;
-  return { source, unsupported, counts };
+  return { compilation: { source, unsupported, counts }, failedDerived: ctx.failedDerived };
 }
 
 function entityRuleSources(
   e: EntityDecl,
-  translate: (w: EntityDecl['where'][number]) => string,
-  dependsOnFailedDerived: (source: string) => string | undefined,
+  expr: ExpressionTranslator,
   unsupported: UnsupportedEntry[],
   counts: RuleCompilation['counts'],
 ): string[] {
@@ -200,9 +201,7 @@ function entityRuleSources(
   for (const w of e.where) {
     counts.entity.total++;
     try {
-      const failed = dependsOnFailedDerived(w.source);
-      if (failed) throw new UnsupportedConstruct(`depends on derived attribute ${failed}, which did not compile`);
-      out.push(`      { label: ${JSON.stringify(w.label)}, source: ${JSON.stringify(w.source)}, check: (self: r.EntityInstance, m: r.Model): r.Value => ${translate(w)} },`);
+      out.push(`      { label: ${JSON.stringify(w.label)}, source: ${JSON.stringify(w.source)}, check: (self: r.EntityInstance, m: r.Model): r.Value => ${expr.translate(w.expr, new Scope('entity', e))} },`);
       counts.entity.compiled++;
     } catch (err) {
       unsupported.push({ scope: 'entity', owner: e.name, label: w.label, reason: reasonOf(err) });

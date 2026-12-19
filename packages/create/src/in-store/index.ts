@@ -328,3 +328,4 @@ export { addFlowPathElementToStore, addDistributionElementToStore, addSolidEleme
 export { addDistributionPortsToStore, connectPortsInStore, type DistributionPortParams, type DistributionPortsInStoreParams, type DistributionPortsBuildResult, type PortConnectionInStoreParams, type PortFlowDirection } from './distribution/ports.js';
 export { addDistributionSystemToStore, assignToGroupInStore, assignToProductInStore, type DistributionSystemInStoreParams, type DistributionSystemBuildResult, type GroupAssignmentInStoreParams, type ProductAssignmentInStoreParams } from './distribution/system.js';
 export { emitRectangularSweep, type RectangularSectionParams } from './distribution/element.js';
+export { removeProductInStore, removeProductRecorded } from './product-removal.js';

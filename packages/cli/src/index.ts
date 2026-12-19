@@ -11,8 +11,10 @@
  */
 
 import { logger, parseVerbosity } from './logger.js';
-import { fatal } from './output.js';
-import { COMMANDS_WITH_OUT } from './out-flag-commands.js';
+import { fatal, routeConsoleDiagnosticsToStderr, splitInlineOut } from './output.js';
+import {
+  COMMANDS_CHECKING_OUT_THEMSELVES, SUBCOMMANDS_WITH_OUT, checkOutFlag, describeOutCommands, takesOut,
+} from './out-flag-commands.js';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { buildHelp, buildCommandHelp } from './help.js';
@@ -29,7 +31,7 @@ async function readVersion(): Promise<string> {
  * `Commands:` block carries. Their handlers already tested for it; before
  * #5527 that branch was simply unreachable.
  */
-const HELP_DELEGATING_COMMANDS = new Set(['layer', 'ref', 'ext', 'oci', 'georef', 'site-context']);
+const HELP_DELEGATING_COMMANDS = new Set(['layer', 'ref', 'ext', 'oci', 'georef', 'site-context', 'mcp']);
 
 let activeCommand = '';
 /** True when --debug was passed (stack traces on error). */
@@ -42,6 +44,23 @@ async function main(): Promise<void> {
   logger.configure({ level: verbosity.level });
   debugFlag = verbosity.debug;
   const args = verbosity.rest;
+
+  // `mcp install` parses its own argv, the server flags after `--` included, so
+  // it gets the raw tail (not the verbosity-stripped one) before the global
+  // --help/--version/--out handling below.
+  if (args[0] === 'mcp' && args[1] === 'install') {
+    activeCommand = 'mcp';
+    const raw = process.argv.slice(2);
+    // Global flags may sit before or between `mcp` and `install`; they are the CLI's.
+    const at = raw.indexOf('install', raw.indexOf('mcp') + 1);
+    const tail = raw.slice(at + 1);
+    const dd = tail.indexOf('--');
+    // Global flags before `--` are the CLI's (already applied above); after it they are the server's.
+    const own = parseVerbosity(dd < 0 ? tail : tail.slice(0, dd)).rest;
+    const { mcpCommand } = await import('./commands/mcp.js');
+    await mcpCommand(['install', ...own, ...(dd < 0 ? [] : tail.slice(dd))]);
+    return;
+  }
 
   const wantsHelp = args.includes('--help') || args.includes('-h');
   if (args.length === 0) {
@@ -63,22 +82,30 @@ async function main(): Promise<void> {
     }
   }
 
-  if (args.includes('--version') || args.includes('-v')) {
+  // `ifc-lite mcp --version` reports the MCP server's own version.
+  if (args[0] !== 'mcp' && (args.includes('--version') || args.includes('-v'))) {
     process.stdout.write(`ifc-lite ${await readVersion()}\n`);
     return;
   }
 
   const command = args[0];
   activeCommand = command;
-  const commandArgs = args.slice(1);
+  const commandArgs = splitInlineOut(args.slice(1));
 
-  if (commandArgs.includes('--out') && !COMMANDS_WITH_OUT.has(command)) {
+  // A help request is answered, not refused (the --out check below does the same).
+  if (commandArgs.includes('--out') && !wantsHelp && !takesOut(command, commandArgs)) {
+    const named = SUBCOMMANDS_WITH_OUT.has(command) && commandArgs[0] && !commandArgs[0].startsWith('-') ? `${command} ${commandArgs[0]}` : command;
     fatal(
-      `\`${command}\` does not write to a file: it has no --out. ` +
+      `\`${named}\` does not write to a file: it has no --out. ` +
         `Redirect its output instead, e.g. \`ifc-lite ${command} ... > out.json\`. ` +
-        `Commands that do take --out: ${[...COMMANDS_WITH_OUT].sort().join(', ')}.`,
+        `Commands that do take --out: ${describeOutCommands()}.`,
     );
   }
+
+  // A help request is answered, not refused: commands that write their own help
+  // (`georef`, `site-context`) reach this point with `--help` still in argv.
+  const outProblem = wantsHelp || COMMANDS_CHECKING_OUT_THEMSELVES.has(command) ? null : checkOutFlag(commandArgs);
+  if (outProblem) fatal(`\`${command}\`: ${outProblem}`);
 
   // Keep diagnostics available when IFC command dependencies are broken.
   switch (command) {
@@ -206,9 +233,11 @@ async function main(): Promise<void> {
       await (await import('./commands/gym.js')).gymCommand(commandArgs);
       break;
     case 'delivery':
+      routeConsoleDiagnosticsToStderr();
       await (await import('./commands/delivery.js')).deliveryCommand(commandArgs);
       break;
     case 'check':
+      routeConsoleDiagnosticsToStderr();
       await (await import('./commands/check.js')).checkCommand(commandArgs);
       break;
     case 'semantic':

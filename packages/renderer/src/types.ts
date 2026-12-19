@@ -8,6 +8,7 @@
 
 import type { ClipBox } from './clip-types.js';
 import type { MeshUniformSlot } from './mesh-uniform-arena.js';
+import type { LodPart } from './lod-parts.js';
 import type { SectionCapStyleOptions } from './section-cap-types.js';
 export type { ClipBox, ExtraClipPlane } from './clip-types.js';
 
@@ -95,6 +96,8 @@ export interface BatchedMesh {
   /** Finish shared by every piece: `colorKey` folds it in at 1/1000, so a batch never mixes finishes (#5582). */
   finish?: MeshFinish;
   expressIds: number[];  // For picking - all expressIds in this batch
+  /** Bumped on every change of `expressIds`, on batches whose ids can leave (compact pages, `batchEntryStamp`). */
+  entryRevision?: number;
   /** Per-entry modelIndex, parallel to `expressIds` (same index = same source
    *  piece): batches group by colour (see Scene.bucketBaseKey), NOT by model,
    *  so two federated models sharing an expressId AND colour can land in the
@@ -118,6 +121,14 @@ export interface BatchedMesh {
    *  the configured screen size. Absent = no LOD (draw full detail always). */
   lod1IndexBuffer?: GPUBuffer;
   lod1IndexCount?: number;
+  /** Runs of the index buffers that each decide culling and LOD on their own box (compact pages,
+   *  lod-parts.ts); absent = the batch decides as a whole. `lod1IndexBuffer` then holds their LOD1 ranges. */
+  lodParts?: readonly LodPart[];
+  /** Records the parts' LOD1 ranges index instead of `vertexBuffer` (compact pages: representatives with their own normals). */
+  lod1VertexBuffer?: GPUBuffer;
+  /** Compact pages whose records carry orientation modes (`CompactPayload.normalModes`): full-detail draws
+   *  pass first instance 1 so `vs_main_quantized` lets each triangle's leading vertex orient it (lod-parts.ts). */
+  normalModes?: true;
   /** 12-byte lattice-quantized vertex buffer (issue #1682 phase 6): when
    *  present, `vertexBuffer` holds uint16x4+u32 records and the batch must
    *  draw through the quantized pipeline variants with these dequantization

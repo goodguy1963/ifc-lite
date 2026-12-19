@@ -12,10 +12,10 @@
  * - Scale and paper size handling
  */
 
-import type { Drawing2D, DrawingLine, DrawingPolygon, Point2D, Bounds2D } from './types.js';
+import { styleCategoryOf, type Drawing2D, type DrawingLine, type DrawingPolygon, type Point2D, type Bounds2D } from './types.js';
 import { getLineStyle, PAPER_SIZES, COMMON_SCALES, type PaperSize, type DrawingScale } from './styles.js';
-import { computeTransform, scaleLabel, sheetFlipsY, transformPoint, type Transform2D } from './svg-transform.js';
-import { escapeXml, svgNum } from './svg-format.js';
+import { computeTransform, scaleLabel, sheetFlipsX, sheetFlipsY, transformPoint, type Transform2D } from './svg-transform.js';
+import { entityIdAttr, escapeXml, svgNum } from './xml-escape.js';
 import { createHatchingLayer } from './svg-hatch.js';
 import { createHatchPatternDefs } from './svg-hatch-patterns.js';
 import { createPlanLayers } from './plan/svg-plan-layers.js';
@@ -109,9 +109,11 @@ export class SVGExporter {
       underlays = [],
     } = options;
 
-    const transform = computeTransform(drawing.bounds, paperSize, scale, padding, sheetFlipsY(drawing.config.plane));
+    const transform = computeTransform(drawing.bounds, paperSize, scale, padding, sheetFlipsY(drawing.config.plane), sheetFlipsX(drawing.config.plane));
+
+    // Build SVG
     let svg = this.createHeader(paperSize, backgroundColor);
-    svg += this.createDefs(drawing, scale.factor);
+    svg += this.createDefs();
 
     // Layer: DXF reference underlays (bottom-most, issue #1782)
     for (const underlayOptions of underlays) {
@@ -150,7 +152,7 @@ export class SVGExporter {
     }
 
     // Layer: Cut lines (top)
-    const cutLines = drawing.lines.filter((l) => l.category === 'cut');
+    const cutLines = drawing.lines.filter((l) => l.category === 'cut' && l.visibility !== 'hidden');
     if (cutLines.length > 0) {
       svg += this.createLineLayer('cut-lines', cutLines, transform, 'Cut Lines');
     }
@@ -180,7 +182,7 @@ export class SVGExporter {
     const transform = computeTransform(bounds, paperSize, scale, padding);
 
     let svg = this.createHeader(paperSize, backgroundColor);
-    svg += this.createPolygonDefs(scale.factor);
+    svg += this.createDefs();
     svg += createHatchingLayer(polygons, transform, scale.factor);
     svg += '</svg>';
 
@@ -202,18 +204,8 @@ export class SVGExporter {
 `;
   }
 
-  private createDefs(drawing: Drawing2D, scaleFactor: number): string {
-    let defs = '  <defs>\n';
-    defs += createHatchPatternDefs(scaleFactor);
-    defs += '  </defs>\n';
-    return defs;
-  }
-
-  private createPolygonDefs(scaleFactor: number): string {
-    let defs = '  <defs>\n';
-    defs += createHatchPatternDefs(scaleFactor);
-    defs += '  </defs>\n';
-    return defs;
+  private createDefs(): string {
+    return `  <defs>\n${createHatchPatternDefs()}  </defs>\n`;
   }
 
   private createLineLayer(
@@ -233,7 +225,7 @@ export class SVGExporter {
   }
 
   private renderLine(line: DrawingLine, transform: Transform2D): string {
-    const style = getLineStyle(line.category, line.ifcType);
+    const style = getLineStyle(styleCategoryOf(line), line.ifcType);
     const p0 = transformPoint(line.line.start, transform);
     const p1 = transformPoint(line.line.end, transform);
 
@@ -241,9 +233,9 @@ export class SVGExporter {
       style.dashPattern.length > 0 ? ` stroke-dasharray="${style.dashPattern.join(' ')}"` : '';
 
     return `    <line x1="${svgNum(p0.x)}" y1="${svgNum(p0.y)}" x2="${svgNum(p1.x)}" y2="${svgNum(p1.y)}"
-          stroke="${style.color}" stroke-width="${style.weight}"
+          stroke="${escapeXml(style.color)}" stroke-width="${style.weight}"
           stroke-linecap="${style.lineCap}"${dashArray}
-          data-entity-id="${line.entityId}" data-ifc-type="${escapeXml(line.ifcType)}"/>\n`;
+          ${entityIdAttr(line.entityId)} data-ifc-type="${escapeXml(line.ifcType)}"/>\n`;
   }
 
   private createTitleBlock(
@@ -320,7 +312,7 @@ export class SVGExporter {
         const tag = path.closed ? 'polygon' : 'polyline';
         const strokeWidth = path.widthMm ?? 0.18;
         const dash = path.dashed ? ` stroke-dasharray="${svgNum(strokeWidth * 6)} ${svgNum(strokeWidth * 4)}"` : '';
-        layer += `      <${tag} points="${pointsAttr}" fill="none" stroke="${path.color ?? dxfLayer.color}" stroke-width="${svgNum(strokeWidth)}" stroke-linecap="round"${dash}/>\n`;
+        layer += `      <${tag} points="${pointsAttr}" fill="none" stroke="${escapeXml(path.color ?? dxfLayer.color)}" stroke-width="${svgNum(strokeWidth)}" stroke-linecap="round"${dash}/>\n`;
       }
 
       for (const text of dxfLayer.texts) {
@@ -348,7 +340,7 @@ export class SVGExporter {
         const fitLength = lines.length === 1 && text.fitWidth && text.fitWidth > 0 ? text.fitWidth * placement.scale * transform.scale : 0; // exact span; Aligned keeps its estimated height
         const stretch = fitLength ? '' : text.widthScale && text.widthScale !== 1
           ? ` translate(${svgNum(anchor.x)} ${svgNum(anchor.y)}) scale(${svgNum(text.widthScale, 4)} 1) translate(${svgNum(-anchor.x)} ${svgNum(-anchor.y)})` : '';
-        layer += `      <text x="${svgNum(anchor.x)}" y="${svgNum(anchor.y)}" font-family="Arial, sans-serif" font-size="${svgNum(heightMm)}" fill="${text.color ?? dxfLayer.color}" text-anchor="${anchorAttr}" dominant-baseline="${baseline}"${fitLength ? ` textLength="${svgNum(fitLength)}" lengthAdjust="spacingAndGlyphs"` : ''} transform="rotate(${svgNum(angle, 2)} ${svgNum(anchor.x)} ${svgNum(anchor.y)})${stretch}">${content}</text>\n`;
+        layer += `      <text x="${svgNum(anchor.x)}" y="${svgNum(anchor.y)}" font-family="Arial, sans-serif" font-size="${svgNum(heightMm)}" fill="${escapeXml(text.color ?? dxfLayer.color)}" text-anchor="${anchorAttr}" dominant-baseline="${baseline}"${fitLength ? ` textLength="${svgNum(fitLength)}" lengthAdjust="spacingAndGlyphs"` : ''} transform="rotate(${svgNum(angle, 2)} ${svgNum(anchor.x)} ${svgNum(anchor.y)})${stretch}">${content}</text>\n`;
       }
 
       layer += '    </g>\n';

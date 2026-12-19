@@ -103,7 +103,7 @@ export function measureDimensions(drawing: Drawing2D, storeyElements: ReadonlySe
   }).length;
 
   const fabric = drawing.cutPolygons.filter(isPlanFabric).flatMap((p) => ringSegments(p.polygon.outer));
-  const rooms: Segment[] = (drawing.planSymbols ?? []).filter((s) => s.kind === 'space').flatMap((s) => s.lines.map((l): Segment => [l.start, l.end]));
+  const rooms: Segment[] = (drawing.planRooms ?? []).flatMap((s) => s.lines.map((l): Segment => [l.start, l.end]));
   const leaves = (from: Point2D, dir: Point2D) => !rayHits(fabric, from, dir) && !rayHits(rooms, from, dir);
   const frameU = exterior[0]?.direction ?? { x: 1, y: 0 };
   const axes = [frameU, { x: -frameU.y, y: frameU.x }];
@@ -115,7 +115,7 @@ export function measureDimensions(drawing: Drawing2D, storeyElements: ReadonlySe
     if ((symbol.kind !== 'door' && symbol.kind !== 'window') || !storeyElements.has(symbol.entityId)) continue;
     const points = symbol.lines.flatMap((l) => [l.start, l.end]);
     if (points.length === 0) continue;
-    const centre = { x: points.reduce((s, p) => s + p.x, 0) / points.length, y: points.reduce((s, p) => s + p.y, 0) / points.length };
+    const centre = symbol.symbol.position;
     const facade = axes.find((along) => {
       const across = { x: -along.y, y: along.x };
       const side = [across, { x: -across.x, y: -across.y }].find((dir) => leaves(centre, dir));
@@ -150,7 +150,7 @@ export function measureDimensions(drawing: Drawing2D, storeyElements: ReadonlySe
   const interior = chains.filter((c) => c.kind === 'interior');
   const spaceLabels = (drawing.planLabels ?? []).filter((l) => l.kind === 'space');
   const crossed = spaceLabels.filter((label) => {
-    const outline = (drawing.planSymbols ?? []).filter((s) => s.kind === 'space' && s.entityId === label.entityId).flatMap((s) => s.lines.flatMap((l) => [l.start, l.end]));
+    const outline = (drawing.planRooms ?? []).filter((s) => s.entityId === label.entityId).flatMap((s) => s.lines.flatMap((l) => [l.start, l.end]));
     if (outline.length === 0) return false;
     return axes.every((along) => {
       const across = { x: -along.y, y: along.x };

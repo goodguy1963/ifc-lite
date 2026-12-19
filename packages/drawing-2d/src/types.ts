@@ -7,6 +7,8 @@
 
 import type { LineCategory, VisibilityState } from './line-classification.js';
 import type { PlanAnnotations } from './plan/plan-types.js';
+import type { PlanSymbol } from './symbols/opening-symbols.js';
+import type { DoorOperationType, WindowPartitioningType } from './openings/operation-types.js';
 
 // VECTOR TYPES
 // ═══════════════════════════════════════════════════════════════════════════
@@ -161,6 +163,15 @@ export interface DrawingLine {
    * along the 2D line per sample; omitted means constant depth.
    */
   depthEnd?: number;
+  /**
+   * `depth` is the NEAREST extent of the element's own source (a profile
+   * extrusion or a projected outline), not this edge's own depth. Another part
+   * of the same element in front of it (a window's sash or glazing, #12711) is
+   * then not an occluder, so hidden-line removal tests the edge against other
+   * elements only. Lines carrying true per-edge depth omit it and are hidden
+   * by their own element's surfaces as well.
+   */
+  nearestExtent?: true;
 }
 
 /** A polygon from section cut (used for hatching) */
@@ -292,6 +303,9 @@ export interface Drawing2D extends Partial<PlanAnnotations> {
 
   /** Projection polygons (visible surfaces beyond cut) */
   projectionPolygons: DrawingPolygon[];
+  /** Door and window symbols standing in for their bodies, and stair arrows; set by `generateFloorPlan`. */
+  planSymbols?: PlanSymbol[];
+
   /** Bounding box in 2D drawing space */
   bounds: Bounds2D;
 
@@ -418,6 +432,15 @@ export function isPolygonCutLine(line: DrawingLine): boolean {
 }
 
 /**
+ * The category whose style an exporter draws a line in: a hidden line takes the
+ * hidden style whatever its category, e.g. overhead edges emitted as
+ * `projection` + `hidden` by the projection bands (#12617).
+ */
+export function styleCategoryOf(line: DrawingLine): LineCategory {
+  return line.visibility === 'hidden' ? 'hidden' : line.category;
+}
+
+/**
  * Parse entity key back to components
  */
 export function parseEntityKey(key: EntityKey): { modelIndex: number; entityId: number } {
@@ -449,44 +472,7 @@ export function colorKey(color?: [number, number, number, number] | null): strin
 // OPENING AND RELATIONSHIP TYPES
 // ═══════════════════════════════════════════════════════════════════════════
 
-/**
- * Door operation type (from IFC IfcDoorTypeOperationEnum)
- */
-export type DoorOperationType =
-  | 'SINGLE_SWING_LEFT'
-  | 'SINGLE_SWING_RIGHT'
-  | 'DOUBLE_DOOR_SINGLE_SWING'
-  | 'DOUBLE_DOOR_DOUBLE_SWING'
-  | 'DOUBLE_SWING_LEFT'
-  | 'DOUBLE_SWING_RIGHT'
-  | 'SLIDING_TO_LEFT'
-  | 'SLIDING_TO_RIGHT'
-  | 'DOUBLE_DOOR_SLIDING'
-  | 'FOLDING_TO_LEFT'
-  | 'FOLDING_TO_RIGHT'
-  | 'DOUBLE_DOOR_FOLDING'
-  | 'REVOLVING'
-  | 'ROLLINGUP'
-  | 'SWING_FIXED_LEFT'
-  | 'SWING_FIXED_RIGHT'
-  | 'USERDEFINED'
-  | 'NOTDEFINED';
-
-/**
- * Window operation type (from IFC IfcWindowTypePartitioningEnum)
- */
-export type WindowPartitioningType =
-  | 'SINGLE_PANEL'
-  | 'DOUBLE_PANEL_VERTICAL'
-  | 'DOUBLE_PANEL_HORIZONTAL'
-  | 'TRIPLE_PANEL_VERTICAL'
-  | 'TRIPLE_PANEL_HORIZONTAL'
-  | 'TRIPLE_PANEL_BOTTOM'
-  | 'TRIPLE_PANEL_TOP'
-  | 'TRIPLE_PANEL_LEFT'
-  | 'TRIPLE_PANEL_RIGHT'
-  | 'USERDEFINED'
-  | 'NOTDEFINED';
+export type { DoorOperationType, WindowPartitioningType } from './openings/operation-types.js';
 
 /**
  * Information about an opening (door, window, or void)
