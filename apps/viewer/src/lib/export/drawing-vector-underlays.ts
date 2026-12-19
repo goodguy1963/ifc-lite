@@ -7,6 +7,7 @@ import type { DxfUnderlayRenderData } from '@/hooks/useDxfUnderlay';
 import type { DXFUnderlayOptions } from '@ifc-lite/drawing-2d';
 import type { jsPDF } from 'jspdf';
 import { pdfRotatedTextStart } from './pdf-text-placement';
+import { toStandardFontText } from '@/lib/document/standard-font-text';
 
 /** Map a DXF vertical justification onto an SVG dominant-baseline. */
 function dxfValignToBaseline(valign: 'baseline' | 'bottom' | 'middle' | 'top'): string {
@@ -18,7 +19,11 @@ function dxfValignToBaseline(valign: 'baseline' | 'bottom' | 'middle' | 'top'): 
   }
 }
 
-/** The package facade accepts metre geometry. Placement has already run once. */
+/** The package facade accepts metre geometry in world plan orientation (+Y north,
+ *  `{ x, y: -y }` of drawing space) and maps it back to drawing space itself, so
+ *  drawing-space references are negated here. Placement has already run once. */
+const toFacade = (p: { x: number; y: number }) => ({ ...p, y: -p.y });
+
 export function mappedDxfUnderlayOptions(data: readonly DxfUnderlayRenderData[],
   axis: 'down' | 'front' | 'side' = 'down'): DXFUnderlayOptions[] {
   // Canvas/SVG stack glyphs along the positive local screen Y. Reversing
@@ -28,9 +33,9 @@ export function mappedDxfUnderlayOptions(data: readonly DxfUnderlayRenderData[],
     name: u.id, unitScale: 1, skipped: {}, warnings: [],
     bounds: { min: { x: 0, y: 0 }, max: { x: 0, y: 0 } },
     layers: [{ name: 'REFERENCE', color: '#666666', visible: true,
-      paths: u.lines.map(line => ({ ...line, points: line.points.map(p => ({ ...p })) })),
+      paths: u.lines.map(line => ({ ...line, points: line.points.map(toFacade) })),
       fills: u.fills.filter(f => f.loops.length > 0).map(fill => ({
-        polygon: { outer: fill.loops[0].map(p => ({ ...p })), holes: fill.loops.slice(1).map(r => r.map(p => ({ ...p }))) },
+        polygon: { outer: fill.loops[0].map(toFacade), holes: fill.loops.slice(1).map(r => r.map(toFacade)) },
         color: fill.color, pattern: fill.pattern,
       })),
       texts: u.texts.flatMap(text => {
@@ -42,8 +47,8 @@ export function mappedDxfUnderlayOptions(data: readonly DxfUnderlayRenderData[],
         const lines = text.text.split('\n');
         return lines.map((line, i) => {
           const offset = stackDirection * dxfTextLineOffset(i, lines.length, text.valign, text.height, text.lineSpacingFactor);
-          return { position: { x: text.x - dirY * offset, y: text.y + dirX * offset },
-          text: line, height: text.height, dirX, dirY,
+          return { position: toFacade({ x: text.x - dirY * offset, y: text.y + dirX * offset }),
+          text: line, height: text.height, dirX, dirY: -dirY,
           color: text.color, align: text.align, valign: text.valign, widthScale: text.widthScale,
           // Only single-line text carries a span; the line keeps the same mapped length.
           fitWidth: lines.length === 1 ? text.fitWidth : undefined, fitUniform: text.fitUniform };
@@ -93,7 +98,7 @@ export function drawDxfUnderlaysPdf(doc: jsPDF, underlays: readonly DxfUnderlayR
         // jsPDF's align/baseline shift along the page axes, so each line's
         // baseline start is placed along/across the rotated baseline here,
         // stacking lines about the block's attachment like the canvas renderer.
-        const lines = text.text.split('\n');
+        const lines = toStandardFontText(text.text).text.split('\n');
         lines.forEach((line, i) => {
           if (!line) return;
           // Aligned/fit text stretches horizontally (PDF Tz); justification uses the stretched width.
@@ -149,7 +154,7 @@ export function buildDxfUnderlaySvg(
         d += ' Z';
       }
       if (!d) continue;
-      svg += `      <path d="${d}" fill="${fill.color}" fill-opacity="${fill.pattern ? 0.25 : 1}" fill-rule="evenodd" stroke="none"/>\n`;
+      svg += `      <path d="${d}" fill="${escapeXml(fill.color)}" fill-opacity="${fill.pattern ? 0.25 : 1}" fill-rule="evenodd" stroke="none"/>\n`;
     }
 
     for (const line of data.lines) {
@@ -159,7 +164,7 @@ export function buildDxfUnderlaySvg(
       const tag = line.closed ? 'polygon' : 'polyline';
       const strokeWidth = strokeWidthForMm(line.widthMm ?? 0.18);
       const dash = line.dashed ? ` stroke-dasharray="${(strokeWidth * 6).toFixed(4)} ${(strokeWidth * 4).toFixed(4)}"` : '';
-      svg += `      <${tag} points="${pointsAttr}" fill="none" stroke="${line.color}" stroke-width="${strokeWidth.toFixed(4)}" stroke-linecap="round"${dash}/>\n`;
+      svg += `      <${tag} points="${pointsAttr}" fill="none" stroke="${escapeXml(line.color)}" stroke-width="${strokeWidth.toFixed(4)}" stroke-linecap="round"${dash}/>\n`;
     }
 
     for (const text of data.texts) {
@@ -185,7 +190,7 @@ export function buildDxfUnderlaySvg(
       const fitAttr = fitLength ? ` textLength="${fitLength.toFixed(4)}" lengthAdjust="spacingAndGlyphs"` : '';
       const stretch = fitLength ? '' : text.widthScale && text.widthScale !== 1
         ? ` translate(${anchor.x.toFixed(4)} ${anchor.y.toFixed(4)}) scale(${text.widthScale.toFixed(4)} 1) translate(${(-anchor.x).toFixed(4)} ${(-anchor.y).toFixed(4)})` : '';
-      svg += `      <text x="${anchor.x.toFixed(4)}" y="${anchor.y.toFixed(4)}" font-family="Arial, sans-serif" font-size="${fontSize.toFixed(4)}" fill="${text.color}" text-anchor="${anchorAttr}" dominant-baseline="${dxfValignToBaseline(text.valign)}"${fitAttr} transform="rotate(${angle.toFixed(2)} ${anchor.x.toFixed(4)} ${anchor.y.toFixed(4)})${stretch}">${content}</text>\n`;
+      svg += `      <text x="${anchor.x.toFixed(4)}" y="${anchor.y.toFixed(4)}" font-family="Arial, sans-serif" font-size="${fontSize.toFixed(4)}" fill="${escapeXml(text.color)}" text-anchor="${anchorAttr}" dominant-baseline="${dxfValignToBaseline(text.valign)}"${fitAttr} transform="rotate(${angle.toFixed(2)} ${anchor.x.toFixed(4)} ${anchor.y.toFixed(4)})${stretch}">${content}</text>\n`;
     }
 
     svg += '    </g>\n';

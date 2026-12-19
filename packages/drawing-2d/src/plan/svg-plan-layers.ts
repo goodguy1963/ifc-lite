@@ -4,7 +4,7 @@
 
 import type { Drawing2D } from '../types.js';
 import { transformPoint, type Transform2D } from '../svg-transform.js';
-import { escapeXml, svgNum } from '../svg-format.js';
+import { entityIdAttr, escapeXml, svgNum } from '../xml-escape.js';
 import { getLineStyle } from '../styles.js';
 import type { PlanSymbolKind } from './plan-types.js';
 import { dimensionsToSvg } from '../dimensions/dimension-svg.js';
@@ -14,6 +14,7 @@ import { planDimensionGraphics } from './dimensions/chains.js';
 const SYMBOL_PENS: Record<PlanSymbolKind, { weight: number; dash?: string; color: string }> = {
   door: { weight: getLineStyle('projection').weight, color: '#000000' },
   window: { weight: getLineStyle('projection').weight, color: '#000000' },
+  'stair-arrow': { weight: getLineStyle('projection').weight, color: '#000000' },
   space: { weight: 0.13, dash: '1.5 0.75', color: '#555555' },
 };
 
@@ -23,13 +24,13 @@ const LABEL_HEIGHT_MM = 2.5;
 /** The plan symbol, label and dimension layers of `drawing`, empty when it carries none. */
 export function createPlanLayers(drawing: Drawing2D, transform: Transform2D, dimensions: { paperScale: number; format?: (metres: number) => string }): string {
   let svg = '';
-  const symbols = drawing.planSymbols ?? [];
+  const symbols = [...(drawing.planSymbols ?? []), ...(drawing.planRooms ?? [])];
   if (symbols.length > 0) {
     svg += '  <g id="plan-symbols" inkscape:label="Symbols" inkscape:groupmode="layer" fill="none">\n';
     for (const symbol of symbols) {
       const pen = SYMBOL_PENS[symbol.kind];
       const dash = pen.dash ? ` stroke-dasharray="${pen.dash}"` : '';
-      svg += `    <g data-entity-id="${symbol.entityId}" data-ifc-type="${escapeXml(symbol.ifcType)}" data-symbol="${symbol.kind}" stroke="${pen.color}" stroke-width="${pen.weight}" stroke-linecap="round"${dash}>\n`;
+      svg += `    <g${entityIdAttr(symbol.entityId)} data-ifc-type="${escapeXml(symbol.ifcType)}" data-symbol="${symbol.kind}" stroke="${pen.color}" stroke-width="${pen.weight}" stroke-linecap="round"${dash}>\n`;
       for (const { start, end } of symbol.lines) {
         const a = transformPoint(start, transform);
         const b = transformPoint(end, transform);
@@ -44,7 +45,7 @@ export function createPlanLayers(drawing: Drawing2D, transform: Transform2D, dim
     svg += `  <g id="plan-labels" inkscape:label="Labels" inkscape:groupmode="layer" font-family="Arial, sans-serif" font-size="${LABEL_HEIGHT_MM}" text-anchor="middle" dominant-baseline="central" fill="#000000">\n`;
     for (const label of labels) {
       const p = transformPoint(label.position, transform);
-      svg += `    <text x="${svgNum(p.x)}" y="${svgNum(p.y)}" data-entity-id="${label.entityId}">${escapeXml(label.text)}</text>\n`;
+      svg += `    <text x="${svgNum(p.x)}" y="${svgNum(p.y)}"${entityIdAttr(label.entityId)}>${escapeXml(label.text)}</text>\n`;
     }
     svg += '  </g>\n';
   }

@@ -5,10 +5,10 @@
 /** Checks over whole populations: entity WHERE rules, UNIQUE rules, global RULEs and GlobalId format. */
 
 import { attr } from '../runtime/access.js';
-import { EntityInstance } from '../runtime/instance.js';
+import type { EntityInstance } from '../runtime/instance.js';
+import { same, uniqueTupleBucket } from '../runtime/compare.js';
 import { violated } from '../runtime/logic.js';
 import type { Model } from '../runtime/model.js';
-import { EnumValue, prim, Typed, type Value } from '../runtime/values.js';
 import type { ValidationFinding } from './findings.js';
 import { guard } from './guard.js';
 
@@ -32,7 +32,11 @@ export function checkEntityRules(m: Model, out: ValidationFinding[], include?: (
 export function checkGlobalRules(m: Model, out: ValidationFinding[]): void {
   for (const rule of m.schema.rules.global) {
     guard(out, rule.name, undefined, undefined, () => {
-      for (const [label, value] of rule.run(m)) {
+      const results = rule.run(m, (label, check) => {
+        const result = guard(out, `${rule.name}.${label}`, undefined, undefined, check);
+        return [label, result.ok ? result.value : undefined];
+      });
+      for (const [label, value] of results) {
         if (!violated(value)) continue;
         const source = rule.rules.find((r) => r.label === label)?.source ?? label;
         out.push({ category: 'global_rule', rule: `${rule.name}.${label}`, message: `${source} is FALSE for the population of ${rule.appliesTo.join(', ')}` });
@@ -42,33 +46,45 @@ export function checkGlobalRules(m: Model, out: ValidationFinding[]): void {
   }
 }
 
-function uniqueKey(v: Value): string | undefined {
-  const p = prim(v);
-  if (p === undefined) return undefined;
-  if (typeof p === 'string' || typeof p === 'number' || typeof p === 'boolean') return `${typeof p}:${String(p)}`;
-  if (p instanceof EnumValue) return `enum:${p.name}`;
-  if (v instanceof Typed) return `typed:${v.type}:${uniqueKey(v.value)}`;
-  if (p instanceof EntityInstance) return `#${p.id}`;
-  return undefined;
-}
-
 /** UNIQUE rules: within the population of the declaring entity, no two instances share the attribute value tuple. */
 export function checkUniqueRules(m: Model, out: ValidationFinding[]): void {
   for (const entity of m.schema.entities.values()) {
     for (const unique of entity.meta.unique ?? []) {
-      const seen = new Map<string, EntityInstance>();
-      const names = unique.attributes.map((a) => a.toUpperCase());
+      const rule = `${entity.name}.${unique.label}`;
+      const seen = new Map<string, EntityInstance | EntityInstance[]>();
+      const attributes = unique.attributes.map(attribute => {
+        const name = attribute.toUpperCase();
+        if (name.startsWith('SELF\\')) {
+          const [group, field] = name.slice(5).split('.');
+          return { name: field, group };
+        }
+        const slot = entity.slot(name);
+        const group = slot?.k === 'explicit' ? slot.attribute.declaredBy.toUpperCase() : entity.upper;
+        return { name, group };
+      });
       for (const inst of m.population(entity.name)) {
-        const parts = names.map((n) => uniqueKey(attr(inst, n)));
-        if (parts.some((p) => p === undefined)) continue;
-        const key = parts.join('\u0000');
-        const first = seen.get(key);
-        if (!first) {
+        const result = guard(out, rule, inst.id, inst.entity.name, () =>
+          attributes.map(({ name, group }) => attr(inst, name, group)));
+        if (!result.ok || result.value.includes(undefined)) continue;
+        const tuple = result.value;
+        const key = uniqueTupleBucket(tuple);
+        const bucket = seen.get(key);
+        if (!bucket) {
           seen.set(key, inst);
           continue;
         }
+        // Keep the first instance alone until a collision. Model attributes and derived results
+        // are cached, so distinct scalar keys need no retained copies of their tuples.
+        const matches = (prior: EntityInstance) => attributes.every(({ name, group }, i) =>
+          same(tuple[i], attr(prior, name, group)) === true);
+        const candidates = Array.isArray(bucket) ? bucket : [bucket];
+        const first = candidates.find(matches);
+        // Even a duplicate may match a later peer that the bucket's first instance cannot match.
+        candidates.push(inst);
+        if (candidates !== bucket) seen.set(key, candidates);
+        if (!first) continue;
         out.push({
-          category: 'unique_rule', rule: `${entity.name}.${unique.label}`, instance: inst.id, entity: inst.entity.name,
+          category: 'unique_rule', rule, instance: inst.id, entity: inst.entity.name,
           attribute: `${entity.name}.${unique.attributes.join(', ')}`,
           message: `${unique.attributes.join(', ')} must be unique; also used by #${first.id}`,
         });

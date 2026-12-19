@@ -147,6 +147,7 @@ pub mod material_layer_index;
 /// op-order and FMA contract.
 pub mod math;
 pub mod mesh;
+mod styled_parts;
 // Closure / pairing / volume checks over triangle soups; `pub` only for the shared test oracles.
 #[cfg(feature = "test-support")]
 pub mod mesh_check;
@@ -205,6 +206,9 @@ pub(crate) mod tessellation;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod space_dcel;
+pub mod space_index;
+pub mod space_portal;
+pub mod space_volume;
 pub(crate) mod triangulation;
 mod union_find;
 pub(crate) mod void_index;
@@ -251,6 +255,7 @@ pub use material_layer_index::{
     LayerAxis, LayerBuildup, LayerInfo, MaterialLayerFlat, MaterialLayerIndex,
 };
 pub use mesh::{InstanceMeta, Mesh, SubMesh, SubMeshCollection};
+pub use styled_parts::StyledSubMeshes;
 pub use mesh_orient::{orient_mesh_outward, orient_mesh_outward_verdict, OrientVerdict};
 pub use processors::{
     AdvancedBrepProcessor, BooleanClippingProcessor, ExtrudedAreaSolidProcessor,
@@ -307,7 +312,7 @@ pub use void_index::{
     build_aggregate_children_index, compute_parts_to_skip, propagate_voids_to_parts,
     propagate_voids_via_aggregates, VoidIndex,
 };
-pub use void_rels::{compute_parts_to_skip_with_index, resolve_void_index, void_index_from_content};
+pub use void_rels::{compute_parts_to_skip_with_index, fold_aggregate_rels, resolve_void_index, void_index_from_content};
 
 mod exact_topology;
 

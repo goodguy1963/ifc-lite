@@ -9,10 +9,11 @@
  * indeterminate operand give an empty aggregate.
  */
 
+import { EvaluationError } from './errors.js';
 import { EntityInstance } from './instance.js';
 import { isTrue } from './logic.js';
 import type { Model } from './model.js';
-import { BinaryValue, int, isAggregate, isSet, lowerBound, markSet, num, prim, StepInteger, Typed, type Aggregate, type Value } from './values.js';
+import { ELEMENT_TYPE, withLowerBound, BinaryValue, int, isAggregate, lowerBound, markAggregate, aggregateKind, num, prim, Ref, StepReal, Typed, UNKNOWN, type Aggregate, type Logical, type Value } from './values.js';
 
 function unwrap(v: Value): Value {
   return v instanceof Typed ? unwrap(v.value) : v;
@@ -54,59 +55,84 @@ function definedTypeChain(m: Model, typeName: string): string[] {
 }
 
 export function typeOf(m: Model, v: Value): Value {
+  if (v instanceof Ref) {
+    v = m.get(v.id);
+    if (!v) return undefined; // Detached authoring input supplies an id without its target.
+  }
   if (v instanceof EntityInstance) return [...v.entity.typeofNames];
   if (v instanceof Typed) return definedTypeChain(m, v.type);
   const p = prim(v);
-  if (typeof p === 'number') return v instanceof StepInteger || Number.isInteger(p) ? ['INTEGER', 'NUMBER'] : ['REAL', 'NUMBER'];
+  if (typeof p === 'number') return !(v instanceof StepReal) && Number.isInteger(p) ? ['INTEGER', 'NUMBER'] : ['REAL', 'NUMBER'];
   if (typeof p === 'string') return ['STRING'];
+  if (p === UNKNOWN) return ['LOGICAL'];
   if (typeof p === 'boolean') return ['BOOLEAN', 'LOGICAL'];
   if (p instanceof BinaryValue) return ['BINARY'];
   return [];
 }
 
 /** `'SCHEMA.NAME' IN TYPEOF(v)`, compiled to a membership test instead of building the set. */
-export function typeIs(m: Model, v: Value, upperName: string): boolean {
+export function typeIs(m: Model, v: Value, upperName: string): Logical {
+  if (v instanceof Ref) {
+    v = m.get(v.id);
+    if (!v) return UNKNOWN;
+  }
   if (v instanceof EntityInstance) return v.entity.isA(upperName);
   if (v instanceof Typed) return definedTypeChain(m, v.type).some((n) => n.endsWith(`.${upperName}`));
   return false;
 }
 
 export function usedIn(m: Model, v: Value, role: Value): Value {
-  if (!(v instanceof EntityInstance) || v.transient) return [];
-  return m.usedIn(v, typeof role === 'string' ? role : '');
+  if (v instanceof Ref) {
+    v = m.get(v.id);
+    if (!v) return undefined;
+  }
+  const name = prim(role);
+  const members = v instanceof EntityInstance && !v.transient && typeof name === 'string' ? m.usedIn(v, name) : [];
+  return markAggregate(members, 'BAG');
 }
 
 export function query(source: Value, predicate: (item: Value) => Value): Value {
   const a = unwrap(source);
   if (!isAggregate(a)) return [];
-  const out = a.filter((item) => isTrue(predicate(item)));
-  return isSet(a) ? markSet(out) : out;
+  const kind = aggregateKind(a);
+  const matches = (item: Value) => isTrue(predicate(item));
+  const out = kind === 'ARRAY'
+    ? withLowerBound(a.map(item => matches(item) ? item : undefined), lowerBound(a))
+    : a.filter(matches);
+  return markAggregate(out, kind, a[ELEMENT_TYPE]);
 }
 
 /** `[a, b : n, ...]`; a repeat count applies to the item it follows. */
 export function aggregate(items: Array<[Value, Value?]>): Aggregate {
   const out: Aggregate = [];
-  for (const [value, repeat] of items) {
-    if (repeat === undefined) {
+  for (const item of items) {
+    const [value, repeat] = item;
+    if (item.length === 1) {
       out.push(value);
       continue;
     }
-    const n = int(repeat) ?? 0;
+    const n = num(repeat);
+    if (n === undefined || !Number.isInteger(n) || n < 0 || unwrap(repeat) instanceof StepReal) {
+      throw new EvaluationError('aggregate repetition count must be a nonnegative INTEGER');
+    }
     for (let i = 0; i < n; i++) out.push(value);
   }
   return out;
+}
+
+function realResult(n: number): Value {
+  if (!Number.isFinite(n)) return undefined;
+  return Number.isInteger(n) ? new StepReal(n) : n;
 }
 
 function math(f: (x: number) => number): (v: Value) => Value {
   return (v) => {
     const x = num(v);
     if (x === undefined) return undefined;
-    const r = f(x);
-    return Number.isFinite(r) ? r : undefined;
+    return realResult(f(x));
   };
 }
 
-export const abs = math(Math.abs);
 export const sqrt = math((x) => (x < 0 ? NaN : Math.sqrt(x)));
 export const sin = math(Math.sin);
 export const cos = math(Math.cos);
@@ -122,7 +148,7 @@ export function atan(y: Value, x: Value): Value {
   const a = num(y);
   const b = num(x);
   if (a === undefined || b === undefined) return undefined;
-  return Math.atan2(a, b);
+  return realResult(Math.atan2(a, b));
 }
 
 export function odd(v: Value): Value {
@@ -139,5 +165,5 @@ export function blength(v: Value): Value {
 
 export function length(v: Value): Value {
   const s = prim(v);
-  return typeof s === 'string' ? s.length : undefined;
+  return typeof s === 'string' ? Array.from(s).length : undefined;
 }

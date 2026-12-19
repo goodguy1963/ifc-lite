@@ -23,7 +23,7 @@
  *      allowlist is configured.
  */
 
-import { realpath, stat } from 'node:fs/promises';
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, resolve, sep } from 'node:path';
 import type { LoadedModel, ServerConfig } from './context.js';
@@ -113,10 +113,25 @@ export async function resolveSafePath(
       throw new ToolExecutionError({
         code: ToolErrorCode.PERMISSION_DENIED,
         message: `Permission denied while validating file path '${raw}'.`,
+        details: { reason: 'permission', errno: code },
       });
     }
     throw error;
   }
+}
+
+/**
+ * Write a file at a path that `resolveSafePath(..., 'write')` already
+ * approved, creating missing parent directories first. Resolving never
+ * creates anything; this is the one place an output directory appears.
+ */
+export async function writeOutputFile(
+  path: string,
+  data: string | Uint8Array,
+  encoding?: BufferEncoding,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, data, encoding);
 }
 
 /** Loaded sources are read-only even inside an explicitly allowed directory. */
@@ -198,7 +213,7 @@ function ensureWithinRoots(absolute: string, roots: string[]): void {
     throw new ToolExecutionError({
       code: ToolErrorCode.PERMISSION_DENIED,
       message: `Path '${absolute}' is outside allowed roots`,
-      details: { roots },
+      details: { roots, reason: 'outside' },
     });
   }
 }
@@ -213,6 +228,7 @@ function rejectIfSensitiveHome(absolute: string): void {
     throw new ToolExecutionError({
       code: ToolErrorCode.PERMISSION_DENIED,
       message: `Refusing to access '${absolute}': sensitive home entry '${first}'`,
+      details: { reason: 'protected' },
     });
   }
 }
@@ -227,6 +243,7 @@ async function canonicalise(p: string, mode: PathMode): Promise<string> {
     throw new ToolExecutionError({
       code: ToolErrorCode.INVALID_INPUT,
       message: `Path '${p}' does not exist`,
+      details: { reason: 'missing' },
     });
   }
   // Write target: walk up until we find an existing ancestor, realpath it,

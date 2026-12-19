@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import { isDxfDimensionExportable } from '../dxf-exporter.js';
-import { escapeXml, svgNum } from '../svg-format.js';
+import { escapeXml, svgNum } from '../xml-escape.js';
 import type { DimensionGraphics, DimensionPt } from './linear-dimension.js';
 
 /** Stroke weights in paper millimetres: thin dimension and extension lines, heavier ticks. */

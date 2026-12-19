@@ -38,7 +38,7 @@ import { useModelSelection } from '../../hooks/useModelSelection.js';
 import { useLatestRef } from '../../hooks/useLatestRef.js';
 import { useHoverOutline } from './useHoverOutline.js';
 import { frameSelectionBounds } from '@/lib/clash/capture-framing';
-import { fitAllBounds, instancedPassDrawn } from '@/lib/visibility/visible-bounds';
+import { fitAllBounds, hiddenModelIds, instancedPassDrawn, noModelShown } from '@/lib/visibility/visible-bounds';
 import { gaussianFitBox } from '@/hooks/ingest/gaussianAssets';
 import { typeNameOfGlobalId } from '@/store/globalId';
 import { projectToCssScreen } from '../../utils/projectScreen.js';
@@ -53,7 +53,6 @@ import { unionEntityBounds, getThemeClearColor, hasPendingMeasurementState, type
 import { registerAgentViewportHost } from '@/lib/agent-bridge/viewport-host';
 import { setGlobalCanvasRef, setGlobalRendererRef, clearGlobalRefs } from '../../hooks/useBCF.js';
 import { installViewportDebugHooks, clearViewportDebugHooks } from '@/lib/viewport-debug-hooks';
-import { COLORFUL_CANVAS_GRADIENT } from '@/lib/viewport-ui/overlay-theme';
 import { expandToGeometryBearingIds } from '../../utils/aggregation.js';
 import { hasNoRenderableTarget } from '@/lib/presentation/resolvePresentationIds';
 import { toGlobalIdFromModels } from '@/store/globalId';
@@ -333,7 +332,7 @@ export function Viewport({
     if (cesiumActive) {
       clearColorRef.current = [0, 0, 0, 0]; // fully transparent
     } else {
-      clearColorRef.current = getThemeClearColor(theme as 'light' | 'dark' | 'colorful');
+      clearColorRef.current = getThemeClearColor(theme);
     }
     rendererRef.current?.requestRender();
   }, [cesiumActive, theme]);
@@ -616,7 +615,7 @@ export function Viewport({
 
     renderer.init().then(() => {
       if (aborted) return;
-      configureDrawStream(renderer); // flat-batch draw stream (m6.* flags), OFF by default
+      configureDrawStream(renderer); // draw stream tuning (m6.* debug params, perf.huge); the stream itself is always on
       configureGpuInstancing(renderer); configureKeyedInstancing(renderer.getScene()); // GPU-driven instancing OFF by default; keyed joins ON
       // Spatial chunk bucketing (issue #1682 phase 2) — must be configured
       // before any geometry streams into the scene. ON by default since the
@@ -785,6 +784,13 @@ export function Viewport({
       // The toolbar zoom-in stops short of the surface at the viewport centre (#5924).
       const centreZoom = createCentreSurfaceZoom(renderer, camera, canvas, getPickOptions);
       const zoomStep = (delta: number) => { centreZoom(delta); renderCurrent(); calculateScale(); };
+      // Fit All: visible elements of shown models. Home (`elementVisibility` false): every element of shown models, untrimmed; hidden models never, flat or instanced.
+      const sceneFit = (elementVisibility: boolean) => fitAllBounds({ meshes: geometryRef.current ?? [], wholeScene: geometryBoundsRef.current,
+        typeOf: (id) => typeNameOfGlobalId(useViewerStore.getState(), id, ifcDataStoreRef.current),
+        instancedIds: rendererRef.current?.getScene().getInstancedEntityIds() ?? [], instancedDrawn: instancedPassDrawn(useViewerStore.getState()),
+        boundsOf: createRenderableBoundsLookup(), visibility: elementVisibility ? { hidden: hiddenEntitiesRef.current, isolated: isolatedEntitiesRef.current } : { hidden: new Set(), isolated: null },
+        captures: gaussianFitBox(rendererRef.current?.gaussianSplats.getBounds() ?? null),
+        inHiddenModel: hiddenModelIds(useViewerStore.getState().models.values()), untrimmed: !elementVisibility, noModelShown: noModelShown(useViewerStore.getState().models.values()) });
       // Register camera callbacks for ViewCube and other controls
       setCameraCallbacks({
         setPresetView: (view) => {
@@ -815,25 +821,18 @@ export function Viewport({
           calculateScale();
         },
         fitAll: () => { // Zoom to fit without changing view direction, framing what is VISIBLE (#5884)
-          const target = fitAllBounds({ meshes: geometryRef.current ?? [], wholeScene: geometryBoundsRef.current,
-            typeOf: (id) => typeNameOfGlobalId(useViewerStore.getState(), id, ifcDataStoreRef.current),
-            instancedIds: rendererRef.current?.getScene().getInstancedEntityIds() ?? [], instancedDrawn: instancedPassDrawn(useViewerStore.getState()),
-            boundsOf: createRenderableBoundsLookup(), visibility: { hidden: hiddenEntitiesRef.current, isolated: isolatedEntitiesRef.current },
-            captures: gaussianFitBox(rendererRef.current?.gaussianSplats.getBounds() ?? null) });
-          camera.zoomExtent(target.min, target.max, 300); calculateScale();
+          const target = sceneFit(true); if (target) camera.zoomExtent(target.min, target.max, 300); calculateScale(); // null: only hidden models
         },
         home: () => {
-          // Adaptive home: compact buildings get the historical SE isometric
-          // pose (1:1 with the old behaviour), linear infrastructure gets a
-          // side-on view at a distance where signals / referents are visible
-          // instead of receding to sub-pixel. The policy is computed from
-          // the current bbox shape so a federation that swaps from one
-          // building to a railway picks the right pose on Home press.
-          // See packages/renderer/src/camera-fit-policy.ts.
+          // Adaptive home: compact buildings get the historical SE isometric pose, linear infrastructure a
+          // side-on view where signals / referents stay visible (packages/renderer/src/camera-fit-policy.ts).
+          // A federation is framed whole, hidden elements included but hidden models never (all hidden: the camera stays).
+          // The load-time box is fitted once, to the first model only; a single model keeps it, so its Home is unchanged.
+          const models = useViewerStore.getState().models, box = noModelShown(models.values()) ? null : models.size > 1 ? sceneFit(false) : geometryBoundsRef.current; if (!box) return; // all hidden: stay
           const canvas = rendererRef.current?.getCanvas();
           const canvasShort = Math.min(canvas?.clientHeight ?? 0, canvas?.clientWidth ?? 0); // CSS px (#5383)
           camera.fitBoundsAdaptive(
-            { min: geometryBoundsRef.current.min, max: geometryBoundsRef.current.max },
+            { min: box.min, max: box.max },
             { animate: true, duration: 500, viewportShortPx: canvasShort > 0 ? canvasShort : undefined },
           );
           calculateScale();
@@ -1432,15 +1431,7 @@ export function Viewport({
   // The model will be rendered by Cesium (as GLB) for correct positioning.
   // Canvas stays in the DOM for picking/interaction.
 
-  // Colorful mode: transparent WebGPU clear colour + CSS gradient on the
-  // canvas element.  The gradient is the *CSS background* of the <canvas>;
-  // premultiplied-alpha compositing shows it through transparent clear-colour
-  // regions while opaque model fragments (alpha=1) stay fully visible.
-  const canvasStyle = cesiumActive
-    ? { opacity: 0 }
-    : theme === 'colorful'
-      ? { background: COLORFUL_CANVAS_GRADIENT }
-      : undefined;
+  const canvasStyle = cesiumActive ? { opacity: 0 } : undefined;
 
   return (
     <div className="relative w-full h-full">

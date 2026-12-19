@@ -10,7 +10,6 @@ import type { RenderPipeline } from './pipeline.js';
 import type { PointCloudRenderer, ResolvedPointCloudRenderOptions } from './pointcloud/point-cloud-renderer.js';
 import type { Scene } from './scene.js';
 import type { ReleasedSceneRebuild } from './released-scene-recovery.js';
-import { releaseInstanceVertices } from './scene-model-translation.js';
 
 /** GPU-only content that cannot be reconstructed after a device loss. */
 export type DeviceRecoveryOmission =
@@ -174,10 +173,14 @@ async function recoverRendererDeviceOnce(
   if (!prepared.ok) {
     const rebuild = host.recovery.releasedRebuild;
     if (prepared.reason !== 'cpu-geometry-released' || !rebuild) return prepared;
-    // Loaded on first use (released scenes only); nothing may have moved while it loaded.
+    // Loaded on first use (released scenes only). A clear() while it loads replaces the released content
+    // (its templates destroyed, new content keeps CPU geometry), so the verdict above is re-taken. A flat
+    // clear or reshape keeps the released templates: the released rebuild below still owns that scene.
+    const scene = host.scene, clearedAt = (scene as unknown as { clearEpoch: number }).clearEpoch;
     const { recoverReleasedScene } = await import('./released-scene-recovery.js');
     if (generation !== host.initGeneration || host.destroyed || host.deviceLossSequence !== lossSequence) return invalidatedRecovery(host);
-    return recoverReleasedScene(host, generation, rebuild, { WebGPUDevice, ownsLifecycle, releaseInstanceVertices });
+    if (host.scene !== scene || (scene as unknown as { clearEpoch: number }).clearEpoch !== clearedAt) return recoverRendererDeviceOnce(host, generation);
+    return recoverReleasedScene(host, generation, rebuild, { WebGPUDevice, ownsLifecycle });
   }
   if (generation !== host.initGeneration || host.destroyed) {
     return invalidatedRecovery(host);
@@ -246,18 +249,24 @@ async function recoverRendererDeviceOnce(
     }
     if (host.recovery.quantizedBatchesRequested && host.pipeline) {
       const pipeline = host.pipeline;
-      const quantized = await pipeline.ensureQuantizedPipelines();
-      // #7655: init/destroy can supersede this recovery while validation yields.
-      // Recheck before admitting a layout OR allocating restored scene buffers.
-      if (generation !== host.initGeneration || host.destroyed || host.pipeline !== pipeline) {
-        if (ownsLifecycle(host, generation)) host.teardown(true);
-        return invalidatedRecovery(host);
+      // Requeued compact pages wait for the outcome instead of decoding to buckets (scene-compact.ts).
+      const settle = host.scene.beginQuantizedProbe();
+      try {
+        const quantized = await pipeline.ensureQuantizedPipelines();
+        // #7655: init/destroy can supersede this recovery while validation yields.
+        // Recheck before admitting a layout OR allocating restored scene buffers.
+        if (generation !== host.initGeneration || host.destroyed || host.pipeline !== pipeline) {
+          if (ownsLifecycle(host, generation)) host.teardown(true);
+          return invalidatedRecovery(host);
+        }
+        if (host.deviceLossSequence !== lossSequence) {
+          throw replacementLostError(host, 'quantized pipeline validation');
+        }
+        if (!sourceValid()) return sourceRefused();
+        host.scene.setQuantizedBatches(quantized);
+      } finally {
+        settle();
       }
-      if (host.deviceLossSequence !== lossSequence) {
-        throw replacementLostError(host, 'quantized pipeline validation');
-      }
-      if (!sourceValid()) return sourceRefused();
-      host.scene.setQuantizedBatches(quantized);
     }
     phase = 'scene';
     if (!host.pipeline) throw new Error('Replacement render pipeline was not initialized');

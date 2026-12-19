@@ -9,14 +9,7 @@ export interface HeadlessBackendOptions {
   /** Geometry preparation is supplied by a host; data-only consumers need no geometry runtime. */
   alignGeometry?: AlignGeometryProvider;
   roomGeometry?: { provide: RoomGeometryProvider; clear(): void };
-  /**
-   * Seeded randomness for every GlobalId this session authors, through
-   * `bim.store.*` and the property sets `export.ifc` writes (a `Math.random`
-   * style `() => number` in `[0, 1)`; see `SpatialAnchor.guidRandom`). The
-   * same model, edits and seed then export byte-identical IFC. Omit it for the
-   * platform CSPRNG; a seeded source trades global uniqueness for
-   * reproducibility.
-   */
+  /** Seeded `[0, 1)` source for every GlobalId this session authors, including the property sets `export.ifc` writes; omit for the platform CSPRNG. */
   guidRandom?: RandomSource;
 }
 

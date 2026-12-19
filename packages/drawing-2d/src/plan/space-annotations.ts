@@ -7,7 +7,7 @@ import type { DrawingPolygon, Line2D, Point2D, SectionPlaneConfig } from '../typ
 import { makeEntityKey, type EntityKey } from '../types.js';
 import { SectionCutter } from '../section-cutter.js';
 import { polygonsAreaCentroid } from '../polygon-helpers.js';
-import type { PlanLabel, PlanSymbol } from './plan-types.js';
+import type { PlanLabel, PlanRoomSymbol } from './plan-types.js';
 
 export interface SpaceAnnotationOptions {
   plane: SectionPlaneConfig;
@@ -24,7 +24,7 @@ const ringLines = (ring: readonly Point2D[]): Line2D[] =>
 export function buildSpaceAnnotations(
   spaces: readonly MeshData[],
   options: SpaceAnnotationOptions,
-): { symbols: PlanSymbol[]; labels: PlanLabel[] } {
+): { symbols: PlanRoomSymbol[]; labels: PlanLabel[] } {
   const members = options.storeyElements
     ? spaces.filter((m) => options.storeyElements?.has(m.expressId))
     : spaces;
@@ -37,7 +37,7 @@ export function buildSpaceAnnotations(
     else byEntity.set(key, [polygon]);
   }
 
-  const symbols: PlanSymbol[] = [];
+  const symbols: PlanRoomSymbol[] = [];
   const labels: PlanLabel[] = [];
   for (const group of byEntity.values()) {
     const { entityId, modelIndex, ifcType } = group[0];

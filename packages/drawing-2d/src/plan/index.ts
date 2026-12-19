@@ -22,5 +22,5 @@ export {
   type ResolvedHatch,
   type RoofingKind,
 } from './material-hatch.js';
-export type { PlanSymbol, PlanSymbolKind, PlanLabel, PlanOpeningInfo, PlanAnnotations } from './plan-types.js';
+export type { PlanRoomSymbol, PlanSymbolKind, PlanLabel, PlanAnnotations } from './plan-types.js';
 export * from './dimensions/index.js';

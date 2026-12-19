@@ -3,9 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # The viewer suite at VIEWER_TEST_CONCURRENCY=2 over EIGHT shards, measured
-# after a main push's Test run finishes, to decide the gate's concurrency from
-# CI numbers instead of the local 19 s vs 70 s in #3061. The gate itself
-# (`viewer-tests` in test.yml) keeps concurrency 1 over sixteen shards.
+# after a main push's Test run finishes. It originally qualified two-way
+# concurrency for the main viewer gate. Its eight shards provide an advisory
+# comparison against the duration-packed shards in test.yml.
 #
 # OFF unless the repo variable VIEWER_CONCURRENCY_PROBE is exactly `on`: with
 # it unset the `plan` job's `if` is false and every other job needs `plan`, so
@@ -116,7 +116,11 @@ jobs:
         continue-on-error: true
         with:
           node-version: 22
-          cache: pnpm
+          cache: ${{ github.ref == 'refs/heads/main' && 'pnpm' || '' }}
+      - name: Restore pnpm store
+        if: github.ref != 'refs/heads/main'
+        uses: ./.github/actions/restore-pnpm-store
+        continue-on-error: true
       - id: install
         run: pnpm install --frozen-lockfile
         continue-on-error: true
@@ -132,7 +136,8 @@ jobs:
       - name: Cache test fixtures
         continue-on-error: true
         id: fixtures-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: hashFiles('.github/actions/main-cache/action.yml') != ''
+        uses: ./.github/actions/main-cache
         with:
           path: tests/models
           key: ci-fixtures-source-v2-${{ runner.os }}-${{ hashFiles('tests/models/manifest.json', 'tests/models/README.md', 'tests/models/.manifest-ignore') }}
@@ -168,7 +173,7 @@ jobs:
           retention-days: 30
 
   # Warns (never fails) when a test failed at concurrency 2 or when fewer files
-  # reported a result than the 16-shard gate selects.
+  # reported a result than the full viewer gate selects.
   report:
     name: Viewer concurrency probe, advisory (report)
     needs: [plan, probe]

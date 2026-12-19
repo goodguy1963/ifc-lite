@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Drawing2D, DrawingPolygon, Point2D } from '../../types.js';
+import type { PlanSymbol } from '../../symbols/opening-symbols.js';
 import {
   DIMENSION_PAPER_MM,
   dimensionTextWidthMm,
@@ -204,7 +205,7 @@ function interiorChains(polygons: readonly LocalPolygon[], labels: readonly Room
 }
 
 /** Dimension chains of a storey plan: per facade the openings, grid and overall chains, plus interior chains through the rooms. */
-export function buildPlanDimensions(drawing: Pick<Drawing2D, 'cutPolygons' | 'planLabels' | 'config'> & Partial<Pick<Drawing2D, 'planSymbols' | 'lines'>>, options: PlanDimensionOptions = {}): PlanDimensionChain[] {
+export function buildPlanDimensions(drawing: Pick<Drawing2D, 'cutPolygons' | 'planLabels' | 'config'> & Partial<Pick<Drawing2D, 'planRooms' | 'lines'>> & { planSymbols?: readonly Pick<PlanSymbol, 'kind' | 'lines'>[] }, options: PlanDimensionOptions = {}): PlanDimensionChain[] {
   const fabric = drawing.cutPolygons.filter(options.fabric ?? isPlanFabric).filter((p) => p.polygon.outer.length >= 3);
   if (fabric.length === 0) return [];
   const frame = principalFrame(fabric.map((p) => p.polygon.outer));
@@ -218,8 +219,7 @@ export function buildPlanDimensions(drawing: Pick<Drawing2D, 'cutPolygons' | 'pl
   const chains = exteriorChains(local.map((p) => p[0]), fillings, options.grids ?? [], kinds, options.sides ?? SIDES, options, ctx);
   if (kinds.has('interior')) {
     const outlines = new Map<number, LocalSegment[]>();
-    for (const symbol of drawing.planSymbols ?? []) {
-      if (symbol.kind !== 'space') continue;
+    for (const symbol of drawing.planRooms ?? []) {
       const list = outlines.get(symbol.entityId) ?? [];
       for (const line of symbol.lines) list.push([frame.toLocal(line.start), frame.toLocal(line.end)]);
       outlines.set(symbol.entityId, list);

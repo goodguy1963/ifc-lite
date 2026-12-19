@@ -86,13 +86,13 @@ describe('STEP record reader', () => {
     expect(derived).toBe(r.DERIVED);
     expect(ref).toEqual(new r.Ref(12));
     expect(int).toEqual(new r.StepInteger(5));
-    expect(real).toBe(5);
+    expect(r.prim(real)).toBe(5);
     expect(exp).toBe(0.001);
     expect([t, u]).toEqual([true, UNKNOWN]);
     expect(en).toEqual(new r.EnumValue('ELEMENT'));
     expect(str).toBe("It's ü");
     expect(typed).toEqual(new r.Typed('IFCLABEL', 'x'));
-    expect(list).toEqual([new r.StepInteger(1), [2]]);
+    expect(list).toEqual([new r.StepInteger(1), [new r.StepReal(2)]]);
     expect(bin).toEqual(new r.BinaryValue('0FF'));
   });
 
@@ -104,4 +104,52 @@ describe('STEP record reader', () => {
     const text = "DATA;\n#1=IFCA('a;b');\n/* #9=IFCZ(); */#2=IFCB(#1);\nENDSEC;";
     expect([...r.splitStepRecords(text)].map((x) => [x.id, x.type])).toEqual([[1, 'IFCA'], [2, 'IFCB']]);
   });
+});
+
+it('retains nested aggregate value semantics and compares sets independent of order (#11560)', () => {
+  const original = [[1, 2]];
+  const copy = r.assign(original);
+  if (!Array.isArray(copy)) throw new Error('expected aggregate');
+  r.setIndex(copy[0], 1, 5);
+  expect(original).toEqual([[1, 2]]);
+  expect(r.eq(r.assignSet([1, 2]), r.assignSet([2, 1]))).toBe(true);
+  expect(r.eq([1, 2], [2, 1])).toBe(false);
+});
+
+it('preserves inline ARRAY bounds in model-free assignment (#11647)', () => {
+  const value = r.assign([2, 3], { k: 'aggregate', kind: 'ARRAY', low: 0, high: 1, optional: false, unique: false, of: { k: 'simple', name: 'INTEGER' } });
+  expect(r.index(r.withIndex(value, [0], 99), 0)).toBe(99);
+});
+
+it('compares nested qualified values one tag at a time (#11647)', () => {
+  const outer = (name: string) => new r.Typed('Outer', new r.Typed(name, 1));
+  for (const compare of [r.eq, r.same]) {
+    expect(compare(outer('A'), outer('B'))).toBe(false);
+    expect(compare(outer('A'), outer('a'))).toBe(true);
+  }
+});
+
+it('checks simple aggregate uniqueness after numeric coercion (#11647)', () => {
+  const members: r.Value[] = [7, new r.Typed('IfcInteger', new r.StepInteger(7))];
+  expect(() => r.assign(members, { k: 'aggregate', kind: 'ARRAY', low: 1, high: 2,
+    optional: false, unique: true, of: { k: 'simple', name: 'INTEGER' } })).toThrow(r.EvaluationError);
+});
+
+it('resolves the named IFC4 role before inspecting a referrer subtype (#11647)', async () => {
+  const { loadSchema } = await import('../src/index.js');
+  const model = r.Model.fromStepText('DATA;#1=IFCCARTESIANPOINT((1.,2.));#2=IFCAXIS2PLACEMENT2D(#1,$);ENDSEC;', await loadSchema('IFC4'));
+  const point = model.get(1)!;
+  const ids = (role: string) => model.usedIn(point, role).map(instance => instance.id);
+  expect(ids('IFC4.IFCREPRESENTATIONITEM.LOCATION')).toEqual([]);
+  expect(ids('IFC4.IFCAXIS2PLACEMENT2D.LOCATION')).toEqual([]);
+  expect(ids('IFC4.IFCPLACEMENT.LOCATION')).toEqual([2]);
+  expect(ids('')).toEqual([2]);
+});
+
+it('copies mutable aggregates inside nested Typed values on EXPRESS assignment (#11647)', () => {
+  const original = new r.Typed('Outer', [new r.Typed('Row', r.withLowerBound([10, 20], 2))]);
+  const copy = r.assign(original);
+  r.setIndex(r.index(copy, 1), 2, 99);
+  expect(r.index(r.index(copy, 1), 2)).toBe(99);
+  expect(r.index(r.index(original, 1), 2)).toBe(10);
 });

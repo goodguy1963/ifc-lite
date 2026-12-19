@@ -31,6 +31,8 @@ import { meshArraySource, type DrawingMeshSource } from './drawing-mesh-source.j
 import { DrawingSession } from './drawing-session.js';
 import type { HiddenLineOptions } from './hidden-line.js';
 import { selectDrawableMeshes, type DrawingElementFilter } from './plan/element-filter.js';
+import { storeyCutElevation, type StoreyCut } from './storey-cut.js';
+import { generateWithPlanSymbols, type PlanSymbolOptions } from './symbols/opening-symbols.js';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -243,23 +245,29 @@ export function createSectionConfig(
 }
 
 /**
- * Quick helper to generate a floor plan
+ * Quick helper to generate a floor plan. `elevation` is the render-frame Y of
+ * the cut, or a {@link StoreyCut} height above a storey floor, which is moved
+ * into that frame with {@link storeyCutElevation}. With `openingSymbols`, a
+ * door swing uses the element's total height and a window frame requires a
+ * mesh piece that spans the cut. With `stairArrows`, each drawn stair flight
+ * that rises along one straight run gets a walking-line UP arrow over its drawn
+ * treads; see {@link PlanSymbolOptions.stairArrows} (#12694).
  */
 export async function generateFloorPlan(
   meshes: MeshData[],
-  elevation: number,
-  options?: Partial<GeneratorOptions>
+  elevation: number | StoreyCut,
+  options?: Partial<GeneratorOptions> & PlanSymbolOptions
 ): Promise<Drawing2D> {
+  const cutY = typeof elevation === 'number'
+    ? elevation
+    : storeyCutElevation(elevation.storeyElevation, elevation.cutHeight, elevation.frame);
   const generator = new Drawing2DGenerator();
   try {
     await generator.initialize();
-
-    const config = createSectionConfig('y', elevation, {
-      projectionDepth: 3, // 3 meters below cut
-      scale: 100,
-    });
-
-    return await generator.generate(meshes, config, options);
+    const config = createSectionConfig('y', cutY, { projectionDepth: 3, scale: 100 });
+    // Select the Model-view meshes first: dropping symbolized doors and windows
+    // must not change which type-library geometry generate() keeps.
+    return await generateWithPlanSymbols(selectDrawableMeshes(meshes), config, options, (drawn) => generator.generate(drawn, config, options));
   } finally {
     generator.dispose();
   }

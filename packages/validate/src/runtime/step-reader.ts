@@ -9,7 +9,7 @@
  */
 
 import { decodeStepStringLiteral } from '@ifc-lite/encoding';
-import { BinaryValue, DERIVED, EnumValue, Ref, StepInteger, Typed, UNKNOWN, type Aggregate, type Value } from './values.js';
+import { BinaryValue, DERIVED, EnumValue, Ref, StepInteger, StepReal, Typed, UNKNOWN, type Aggregate, type Value } from './values.js';
 
 export class StepRecordError extends Error {
   constructor(message: string, readonly offset: number) {
@@ -40,7 +40,8 @@ class Cursor {
       if (c <= 32 && this.i < s.length) { this.i++; continue; }
       if (c === 47 && s.charCodeAt(this.i + 1) === 42) {
         const end = s.indexOf('*/', this.i + 2);
-        this.i = end < 0 ? s.length : end + 2;
+        if (end < 0) this.fail('unterminated comment');
+        this.i = end + 2;
         continue;
       }
       return;
@@ -86,7 +87,7 @@ class Cursor {
     }
   }
 
-  number(): number | StepInteger {
+  number(): number | StepInteger | StepReal {
     const s = this.s;
     const start = this.i;
     if (s[this.i] === '-' || s[this.i] === '+') this.i++;
@@ -98,7 +99,7 @@ class Cursor {
       while (isDigit(s.charCodeAt(this.i))) this.i++;
     }
     if (s[this.i] === 'E' || s[this.i] === 'e') {
-      real = true;
+      if (!real) this.fail('REAL exponent requires a decimal point');
       this.i++;
       if (s[this.i] === '-' || s[this.i] === '+') this.i++;
       while (isDigit(s.charCodeAt(this.i))) this.i++;
@@ -106,7 +107,8 @@ class Cursor {
     const text = s.slice(start, this.i);
     const n = Number(text);
     if (!Number.isFinite(n) || text === '-' || text === '+') this.fail(`invalid number '${text}'`);
-    return real ? n : new StepInteger(n);
+    if (!real) return new StepInteger(n);
+    return Number.isInteger(n) ? new StepReal(n) : n;
   }
 
   value(): Value {
@@ -162,7 +164,9 @@ export function readStepRecord(text: string, resolve: TypeNameResolver = identit
   c.skip();
   if (text.charCodeAt(c.i) !== 35) c.fail("expected '#'");
   c.i++;
-  const id = Number(c.word());
+  const token = c.word();
+  if (!/^\d+$/.test(token)) c.fail('expected decimal instance id');
+  const id = Number(token);
   c.skip();
   if (text.charCodeAt(c.i) !== 61) c.fail("expected '='");
   c.i++;
@@ -170,40 +174,164 @@ export function readStepRecord(text: string, resolve: TypeNameResolver = identit
   const type = c.word().toUpperCase();
   c.skip();
   if (text.charCodeAt(c.i) !== 40) c.fail("expected '('");
-  return { id, type, attributes: c.list() };
+  const attributes = c.list();
+  c.skip();
+  if (text[c.i] === ';') { c.i++; c.skip(); }
+  if (c.i !== text.length) c.fail('unexpected trailing tokens after record attributes');
+  return { id, type, attributes };
 }
 
-/** Split the DATA section of a STEP file into `#id=...;` records, honouring strings and comments. */
-export function* splitStepRecords(text: string): Generator<{ id: number; type: string; text: string }> {
-  const data = text.search(/\bDATA\s*;/);
-  let i = data < 0 ? 0 : text.indexOf(';', data) + 1;
-  const endsec = text.indexOf('ENDSEC', i);
-  const n = endsec < 0 ? text.length : endsec;
-  while (i < n) {
-    const c = text.charCodeAt(i);
-    if (c === 47 && text.charCodeAt(i + 1) === 42) {
-      const end = text.indexOf('*/', i + 2);
-      i = end < 0 ? n : end + 2;
+/** STEP statements end at a semicolon outside a string, binary literal or comment. */
+function* statements(source: string | Iterable<string>): Generator<{ text: string; terminated: boolean; eofError?: string }> {
+  let quote = '';
+  let comment = false;
+  let previous = '';
+  const parts: string[] = [];
+  function takeStatement(): string {
+    const cursor = new Cursor(parts.join(''), identity);
+    parts.length = 0;
+    cursor.skip();
+    return cursor.s.slice(cursor.i);
+  }
+  for (const chunk of typeof source === 'string' ? [source] : source) {
+    let start = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const ch = chunk[i];
+      if (comment) {
+        if (previous === '*' && ch === '/') {
+          comment = false;
+          previous = '';
+          continue;
+        }
+      } else if (quote) {
+        // Doubled quotes close and immediately reopen the same string.
+        if (ch === quote) quote = '';
+      } else if (previous === '/' && ch === '*') {
+        comment = true;
+        previous = '';
+        continue;
+      } else if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === ';') {
+        parts.push(chunk.slice(start, i + 1));
+        yield { text: takeStatement(), terminated: true };
+        start = i + 1;
+      }
+      previous = ch;
+    }
+    if (start < chunk.length) parts.push(chunk.slice(start));
+  }
+  let tail: string;
+  try {
+    tail = takeStatement();
+  } catch (error) {
+    // A complete leading comment is trivia. An unfinished one has no statement
+    // or record id to attach to, including when scanning past the file trailer.
+    if (!(error instanceof StepRecordError)) throw error;
+    yield { text: '', terminated: false, eofError: error.message };
+    return;
+  }
+  if (tail) {
+    const literal = comment ? 'comment' : quote === "'" ? 'string' : quote === '"' ? 'binary' : undefined;
+    yield { text: tail, terminated: false, eofError: literal && `unterminated ${literal}` };
+  }
+}
+
+/** A complete section delimiter outside quoted values and comments ends the header prefix. */
+export function headerBoundaryReached(text: string): boolean {
+  for (const { text: statement, terminated } of statements(text)) {
+    if (terminated && /^(?:ENDSEC|DATA)\b/i.test(statement)) return true;
+  }
+  return false;
+}
+
+export function* sectionRecords(text: string | Iterable<string>, section: 'HEADER' | 'DATA', onMalformed?: (message: string) => void): Generator<string> {
+  let open: string | undefined;
+  let exchange = false;
+  let ended = false;
+  let bare = section === 'DATA';
+  for (const { text: statement, terminated, eofError } of statements(text)) {
+    if (!terminated) {
+      if (!ended && statement.startsWith('#') && (open === section || bare)) {
+        yield statement;
+        // A malformed record already gets its own diagnostic on decode. Only a
+        // readable record needs an additional finding for its missing semicolon.
+        if (onMalformed) {
+          try {
+            readStepRecord(statement);
+          } catch (error) {
+            if (!(error instanceof StepRecordError)) throw error;
+            return;
+          }
+          onMalformed('unterminated DATA statement');
+        }
+      } else {
+        onMalformed?.(eofError ?? `unterminated ${open ?? 'STEP'} statement`);
+      }
+      return;
+    }
+    if (ended) continue;
+    if (statement.startsWith('#')) {
+      if (open === section || bare) yield statement;
       continue;
     }
-    if (c !== 35) {
-      i++;
-      continue;
+    bare = false;
+    const keyword = /^[A-Z0-9_-]+/i.exec(statement)?.[0].toUpperCase();
+    if (keyword === 'ENDSEC') {
+      if (open === 'HEADER' && section === 'HEADER') return;
+      open = undefined;
+    } else if (keyword === 'END-ISO-10303-21') {
+      if (open) onMalformed?.(`missing ENDSEC for ${open} before END-ISO-10303-21`);
+      open = undefined;
+      exchange = false;
+      ended = true;
+    } else if (keyword === 'ISO-10303-21') {
+      exchange = true;
+    } else if (keyword === 'DATA' || keyword === 'HEADER' || keyword === 'ANCHOR' || keyword === 'REFERENCE') {
+      if (open) onMalformed?.(`missing ENDSEC for ${open} before ${keyword}`);
+      open = keyword;
+    } else if (open === section) {
+      yield statement;
     }
-    let j = i;
-    for (; j < n; j++) {
-      const ch = text.charCodeAt(j);
-      if (ch === 39) {
-        j++;
-        while (j < n && !(text.charCodeAt(j) === 39 && text.charCodeAt(j + 1) !== 39)) j += text.charCodeAt(j) === 39 ? 2 : 1;
-      } else if (ch === 47 && text.charCodeAt(j + 1) === 42) {
-        const end = text.indexOf('*/', j + 2);
-        j = end < 0 ? n : end + 1;
-      } else if (ch === 59) break;
+  }
+  if (open) onMalformed?.(`missing ENDSEC for ${open} at EOF`);
+  else if (exchange) onMalformed?.('missing END-ISO-10303-21 at EOF');
+}
+
+export function headerRecords(text: string): Map<string, Array<Value[] | undefined>> {
+  const records = new Map<string, Array<Value[] | undefined>>();
+  for (const statement of sectionRecords(text, 'HEADER')) {
+    const type = /^\w+/.exec(statement)?.[0].toUpperCase();
+    if (!type) continue;
+    let attributes: Value[] | undefined;
+    try {
+      attributes = readStepRecord(`#0=${statement}`).attributes;
+    } catch (error) {
+      if (!(error instanceof StepRecordError)) throw error;
+      // Keep the occurrence so a later, readable record cannot hide it.
     }
-    const record = text.slice(i, j + 1);
+    const occurrences = records.get(type);
+    if (occurrences) occurrences.push(attributes);
+    else records.set(type, [attributes]);
+  }
+  return records;
+}
+
+export function* splitStepRecords(text: string | Iterable<string>, onMalformed?: (message: string) => void): Generator<{ id: number; type: string; text: string }> {
+  for (const record of sectionRecords(text, 'DATA', onMalformed)) {
     const m = /^#(\d+)\s*=\s*([A-Za-z0-9_]+)/.exec(record);
-    if (m) yield { id: Number(m[1]), type: m[2].toUpperCase(), text: record };
-    i = j + 1;
+    if (m) {
+      yield { id: Number(m[1]), type: m[2].toUpperCase(), text: record };
+      continue;
+    }
+    // The fast path also misses legal comments between the instance id and its type.
+    try {
+      const parsed = readStepRecord(record);
+      yield { id: parsed.id, type: parsed.type, text: record };
+    } catch (error) {
+      if (!(error instanceof StepRecordError)) throw error;
+      const id = /^#(\d+)(?=\s|=|\/\*|$)/.exec(record);
+      if (id) yield { id: Number(id[1]), type: '', text: record };
+      else onMalformed?.(error.message);
+    }
   }
 }

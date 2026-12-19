@@ -117,6 +117,8 @@ export type { ProjectionBand, ProjectionBandDepths } from './projection-bands.js
 // Current-floor scoping + feature-element exclusion (issue #979 follow-up)
 export { currentFloorBands, storeyFloorsFromMeshes, StoreyFloorLevels } from './storey-bands.js';
 export type { StoreyFloorMesh } from './storey-bands.js';
+export { storeyCutElevation } from './storey-cut.js';
+export type { StoreyCut, StoreyCutFrame } from './storey-cut.js';
 export { isFeatureElementType } from './feature-elements.js';
 
 export * from './plan/index.js';
@@ -174,12 +176,12 @@ export type { LayerBand } from './insulation-hatch.js';
 // SVG EXPORT
 // ═══════════════════════════════════════════════════════════════════════════
 
+export { escapeXml, entityIdAttr, svgNum } from './xml-escape.js';
 export { SVGExporter, exportToSVG } from './svg-exporter.js';
 export type { SVGExportOptions } from './svg-exporter.js';
 
-// Scaled PDF export (issue #2042): pure scale/extent arithmetic only —
-// the PDF is assembled by the viewer using jsPDF, which is not a
-// dependency of this package.
+// Scaled PDF export (issue #2042): pure scale/extent arithmetic only; the
+// viewer assembles the PDF with jsPDF, which is not a dependency of this package.
 export {
   computePdfScaleLayout, worldPointToPdfMm, worldLengthToPdfMm, flipBounds2D, formatScaleFactorLabel,
   // The ratio a sheet PRINTS: the same number as the filename, hedged with
@@ -231,7 +233,7 @@ export type { ColorRaster, ColorRasterOptions, RasterFit } from './color-raster.
 // Only the exporter facade is public. The low-level writer internals
 // (DxfWriter, sanitizeDxfLayerName, cssToAci, linetype/justification types)
 // stay package-private: an unused public export is permanent semver liability.
-export { DXFExporter, exportToDXF, isDxfDimensionExportable } from './dxf-exporter.js';
+export { DXFExporter, dxfPaperAxes, exportToDXF, isDxfDimensionExportable } from './dxf-exporter.js';
 export type { DXFExportOptions, DXFPolylineLayer, DXFText, DXFTextLayer, DXFUnderlayOptions } from './dxf-exporter.js';
 export { encodeDxfCp1252, type Cp1252EncodeResult } from './dxf/encoding.js'; // public: $DWGCODEPAGE ANSI_1252, not UTF-8
 
@@ -345,14 +347,8 @@ export type {
 // ARCHITECTURAL SYMBOLS
 // ═══════════════════════════════════════════════════════════════════════════
 
-export {
-  DoorSymbolGenerator,
-  WindowSymbolGenerator,
-  SymbolRenderer,
-  generateDoorSymbol,
-  generateWindowSymbol,
-  generateStairArrow,
-} from './symbols/index.js';
+export { DoorSymbolGenerator, WindowSymbolGenerator, SymbolRenderer, generateDoorSymbol, generateWindowSymbol, generateStairArrow } from './symbols/index.js';
+export type { PlanSymbol, PlanOpeningInfo, PlanSymbolOptions } from './symbols/opening-symbols.js';
 
 export type {
   // Symbol types

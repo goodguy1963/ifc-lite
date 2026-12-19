@@ -105,7 +105,8 @@ export const PERF_FLAGS = [
     removalCondition: 'Delete with the per-batch instancing decision once the global instance plan is the default and has shipped two releases with no rendering or compare report.',
     introducedAt: '2026-11-23',
     default: false,
-    bindings: GEOMETRY_PERF_FLAG_BINDINGS.globalInstancing,
+    // The geometry host reads the global and URL param itself; the viewer hands its load processor the PostHog ramp (`configureGlobalInstancing`).
+    bindings: { ...GEOMETRY_PERF_FLAG_BINDINGS.globalInstancing, posthogKey: 'perf-global-instancing' },
   },
   {
     id: 'outOfCore',
@@ -114,7 +115,8 @@ export const PERF_FLAGS = [
     removalCondition: 'Delete with the full-copy geometry worker path once out-of-core ingest is the default above its size threshold and has shipped two releases with no load or parity report.',
     introducedAt: '2026-11-24',
     default: false,
-    bindings: GEOMETRY_PERF_FLAG_BINDINGS.outOfCore,
+    // The geometry host reads the global and URL param itself; the viewer hands its load processor the PostHog ramp (`configureOutOfCore`).
+    bindings: { ...GEOMETRY_PERF_FLAG_BINDINGS.outOfCore, posthogKey: 'perf-ooc' },
   },
   {
     id: 'outOfCoreBudgetMb',
@@ -252,15 +254,6 @@ export const PERF_FLAGS = [
     bindings: { urlParam: 'perf.sceneIdentity' },
   },
   {
-    id: 'drawStream',
-    kind: 'ramp',
-    owner: '@louistrue',
-    removalCondition: 'Flat-batch draw stream (bundles, shared arenas, far-field HLOD, highlight index; huge-geometry campaign): delete with the per-batch opaque loop once the stream ships on by default, or delete the stream if it is dropped. The global takes an object of DrawStreamConfig keys; each key also reads its own m6.<key> URL param.',
-    introducedAt: '2026-11-23',
-    default: false,
-    bindings: { global: '__IFC_LITE_M6__', urlParam: 'm6.stream', posthogKey: 'perf-draw-stream' },
-  },
-  {
     id: 'gpuInstancing',
     kind: 'ramp',
     owner: '@louistrue',
@@ -273,19 +266,10 @@ export const PERF_FLAGS = [
     id: 'hugeGeometry',
     kind: 'ramp',
     owner: '@louistrue',
-    removalCondition: 'Umbrella for the huge-geometry render paths (draw stream with arenas, HLOD and highlight index, plus GPU-driven instancing); delete once those ship on by default or are dropped.',
+    removalCondition: 'Umbrella for the huge-geometry render paths (the draw stream\'s shared arenas and far-field HLOD, plus GPU-driven instancing); delete once those ship on by default or are dropped.',
     introducedAt: '2026-11-23',
     default: false,
     bindings: { global: '__IFC_LITE_HUGE', urlParam: 'perf.huge' },
-  },
-  {
-    id: 'compactGeom',
-    kind: 'ramp',
-    owner: '@louistrue',
-    removalCondition: 'Compact GPU records: delete with the f32 upload of flat meshes once on by default, or delete the encoder path if dropped.',
-    introducedAt: '2026-11-24',
-    default: false,
-    bindings: { urlParam: 'compactGeom' },
   },
   {
     id: 'gpuOnly',

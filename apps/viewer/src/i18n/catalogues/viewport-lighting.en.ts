@@ -66,7 +66,7 @@ export const viewportLightingEn = {
   'viewportLighting.container.emptyState.formats.underlays': 'Underlays',
   'viewportLighting.container.emptyState.formats.splats': 'Splats',
   'viewportLighting.container.emptyState.startBlank': 'Start blank',
-  'viewportLighting.container.emptyState.openFromCloud': 'Open from cloud',
+  'viewportLighting.container.emptyState.openFromCloud': 'Open from cloud storage',
   'viewportLighting.container.emptyState.driveWithLlm': 'Drive with any LLM',
   'viewportLighting.container.emptyState.recentFiles.heading': 'Recent',
   // Privacy footnote (#5119): the visible line itself is the shared
@@ -96,7 +96,7 @@ export const viewportLightingEn = {
     "This browser can't run the WebAssembly SIMD instructions the geometry engine needs. Update it, or try a recent Chrome, Edge, Firefox or Safari. Some security settings and older processors also turn SIMD off.",
   'viewportLighting.container.modelUrlAutoload.malformedUrl': 'The linked model address is not a valid URL.',
   'viewportLighting.container.processedModelAutoload.malformedLink': 'The model link is incomplete or damaged.',
-  'viewportLighting.container.processedModel.notPrimary': 'A processed model can only be opened as the first model.',
+  'viewportLighting.container.processedModel.noProperties': 'The server sent this model\'s geometry but not its properties yet, so it cannot join the federation. Try again shortly.',
   'viewportLighting.container.processedModel.noServer': 'No processing server is configured for this viewer, so processed models cannot be opened.',
   'viewportLighting.container.processedModel.unreachable': 'The configured processing server cannot be reached from this page.',
   'viewportLighting.container.processedModel.unsupported': 'Could not initialize the Parquet decoder needed to open this processed model.',
@@ -147,7 +147,9 @@ export const viewportLightingEn = {
   'viewportLighting.walk.walking': 'Walking',
   'viewportLighting.walk.crouching': 'Crouching',
   'viewportLighting.walk.floating': 'Floating · collision off',
-  'viewportLighting.walk.hint': 'Space jump · Z crouch · G collision',
+  'viewportLighting.walk.hint': 'Shift run · Space jump · Z/C crouch · G collision',
+  'viewportLighting.walk.floatHint': 'Space/Shift up · Z/C down · G collision',
+  'viewportLighting.walk.pickStart': 'Click where to start walking',
 
   // ── ShadowControls.tsx — Environment panel's shadow sub-panel ──────────
   'viewportLighting.shadowControls.title': 'Cast shadows',
@@ -176,6 +178,9 @@ export const viewportLightingEn = {
   'viewportLighting.sunSkyPanel.header.title': 'Environment',
   'viewportLighting.sunSkyPanel.header.closeTitle': 'Close Environment panel',
   // ── EnvironmentPanel.tsx — world-context (Cesium) environment ─────────
+  'viewportLighting.sunSkyPanel.cesium.groundXray': "Ground X-ray",
+  'viewportLighting.sunSkyPanel.cesium.groundOpacity': "Ground opacity",
+  'viewportLighting.sunSkyPanel.cesium.groundXrayUnavailable': "Ground X-ray is available with OpenStreetMap or a custom XYZ basemap.",
   'viewportLighting.sunSkyPanel.cesium.skyToggleLabel': 'Sky',
   'viewportLighting.sunSkyPanel.cesium.skyToggleTitle':
     'Sky, sun disc and haze in the world context — also drives lighting',

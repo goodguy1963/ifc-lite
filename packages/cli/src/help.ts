@@ -21,7 +21,7 @@ export function buildHelp(version: string): string {
               [--select "IfcWall, Pset_WallCommon.FireRating=2HR"]  IfcOpenShell-style selector (classes union with --type; properties AND with --where)
     structural <file.ifc> [--json]                Read analysis models, members, connections, loads, reactions and physical links
     props     <file.ifc> --id <N>                 All properties for a single entity
-    export    <file.ifc> --format csv|json|ifc|obj|gltf|glb|jsonld|step|ifcx|usd|3dm|hbjson|dfjson|cityjson|cityjsonseq  Export data / geometry / energy / city model
+    export    <file.ifc> --format csv|json|ifc|obj|gltf|glb|jsonld|step|ifcx|usd|3dm|hbjson|dfjson|cityjson|cityjsonseq|geoparquet  Export data / geometry / energy / city model
               3dm: --units source|meters|millimeters|centimeters|feet|inches
                    --coordinates local|world --layers spatial-class|class|presentation
                    --properties all|attributes|none --3dm-version 7|8
@@ -91,8 +91,9 @@ export function buildHelp(version: string): string {
     analyze   <file.ifc> --viewer <port>        Query + visualize analysis results
     lod       <file.ifc> --level 0|1            Generate lightweight LOD artifacts
     simplify  <file.ifc> --out F [--level 1..5] [--ids 1,2,...] [--json]  Demesher: simplify meshes, write lighter IFC
-    mcp       <file.ifc> [--transport stdio|http] Start an MCP server bound to one or more IFC files
-    ext       validate <path>|init <dir>          Manage IFClite extensions (Phase 0 — validate, init)
+    mcp       [files…] [--transport stdio|http] Start an MCP server (files load over stdio)
+              install --client <claude-code|claude-desktop|cursor|vscode> [--dry-run]  Add the MCP server to a client's config
+    ext       <subcommand> [args]                Manage IFClite extensions: validate, init, keygen, pack, sign, verify, test, capabilities ("ext --help")
     layer     <publish|diff|merge|log|bake|...>    Layered change tracking over a local store (.ifc-lite/)
     ref       <list|create|move|protect>           Manage named refs in the layer store
     oci       push <oci://host/repo:tag> <model.ifc>  Publish an IFC file to an OCI registry (any model argument may also be oci://...)
@@ -135,6 +136,7 @@ export function buildHelp(version: string): string {
     ifc-lite export model.ifc --format json --type IfcWall,IfcDoor
     ifc-lite export model.ifc --format glb --name-by-global-id --out model.glb
     ifc-lite export model.ifc --format cityjson --out model.city.json
+    ifc-lite export model.ifc --format geoparquet --out footprints.parquet
     ifc-lite schedule model.ifc --type IfcDoor --columns "Name=Name, Mark=Pset_DoorCommon.Reference"
     ifc-lite schedule model.ifc --type IfcWall --columns "Name,Qto_WallBaseQuantities.NetVolume" --where Pset_WallCommon.IsExternal=true --format json
     ifc-lite schedule model.ifc --type IfcDoor --columns "Name=Name, Fire=Pset_DoorCommon.FireRating, Area=Qto_DoorBaseQuantities.Area" --group-by Fire --sort "Area:desc" --subtotals "count, sum:Area"
@@ -183,7 +185,7 @@ export function buildHelp(version: string): string {
     ifc-lite ask model.ifc "list materials" --explain
     ifc-lite view model.ifc
     ifc-lite view model.ifc --port 3456
-    curl -X POST http://localhost:3456/api/command -H 'Content-Type: application/json' -d '{"action":"colorize","type":"IfcWall","color":[1,0,0,1]}'
+    curl -X POST http://127.0.0.1:3456/api/command -H 'Content-Type: application/json' -d '{"action":"colorize","type":"IfcWall","color":[1,0,0,1]}'
     ifc-lite analyze model.ifc --viewer 3456 --type IfcWall --missing "Pset_WallCommon.FireRating" --color red
     ifc-lite analyze model.ifc --viewer 3456 --type IfcSlab --where "GrossArea>100" --color orange --isolate
     ifc-lite analyze model.ifc --viewer 3456 --type IfcWall --heatmap "Qto_WallBaseQuantities.GrossSideArea"
@@ -192,8 +194,9 @@ export function buildHelp(version: string): string {
     ifc-lite lod model.ifc --level 1 --out model.glb --meta model.lod1.json
     ifc-lite mcp model.ifc
     ifc-lite mcp model.ifc --read-only
-    ifc-lite mcp arch.ifc struct.ifc --federate
-    ifc-lite mcp model.ifc --transport http --port 8765 --token abc
+    ifc-lite mcp arch.ifc struct.ifc
+    ifc-lite mcp --transport http --port 8765 --token abc
+    ifc-lite mcp install --client claude-desktop --dry-run
     ifc-lite georef show model.ifc --json
     ifc-lite georef check model.ifc
     ifc-lite georef fix model.ifc --out fixed.ifc
@@ -302,6 +305,8 @@ export function buildCommandHelp(version: string, command: string): string | nul
       '', '  CityJSON (--format cityjson|cityjsonseq):',
       '    --scale STEP                 Vertex grid in output units (default 0.001)',
       '    --blocks-only                Buildings as LoD0/LoD1 only; no room/element geometry',
+      '', '  GeoParquet (--format geoparquet, requires --out):',
+      '    One row per entity, plan footprint as WKB; EPSG CRS when IfcMapConversion resolves',
       '', '  Experimental:',
       '    --kernel exact|retained       Geometry kernel (default: exact)',
       '    --retained-engine DIR        Staged engine; or IFCLITE_RETAINED_ENGINE (Node >=20.6)',

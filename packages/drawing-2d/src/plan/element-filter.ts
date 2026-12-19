@@ -14,7 +14,7 @@
  */
 
 import type { MeshData } from '@ifc-lite/geometry';
-import { geometryClassOf, isModelViewGeometryClass, isPlacedGeometryClass } from '@ifc-lite/geometry/geometry-class';
+import { selectModelMeshes } from '@ifc-lite/geometry/geometry-class';
 import { isFeatureElementType } from '../feature-elements.js';
 
 export interface DrawingElementFilter {
@@ -52,12 +52,9 @@ const lowerSet = (types?: readonly string[]) => (types ? new Set(types.map((t) =
 
 /** The meshes of `meshes` a drawing with `filter` draws, in their input order. */
 export function selectDrawableMeshes<T extends MeshData>(meshes: readonly T[], filter: DrawingElementFilter = {}): T[] {
-  const hasPlaced = meshes.some((m) => isPlacedGeometryClass(geometryClassOf(m)));
   const exclude = lowerSet(filter.excludeTypes);
   const include = lowerSet(filter.includeTypes);
-  return meshes.filter((mesh) => {
-    const geometryClass = geometryClassOf(mesh);
-    if (!filter.includeTypeLibrary && !isModelViewGeometryClass(geometryClass, hasPlaced)) return false;
+  return (filter.includeTypeLibrary ? meshes : selectModelMeshes(meshes)).filter((mesh) => {
     if (filter.excludeIds?.has(mesh.expressId)) return false;
     const type = (mesh.ifcType ?? '').toLowerCase();
     if (filter.excludeFeatureElements && isFeatureElementType(type)) return false;

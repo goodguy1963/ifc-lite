@@ -4,15 +4,20 @@
 
 /** The runtime compiled EXPRESS imports as `r`. */
 
-export * from './values.js';
+export {
+  UNKNOWN, DERIVED, StepInteger, StepReal, Ref, EnumValue, BinaryValue, Typed, LOWER_BOUND, IS_SET,
+  isSet, markSet, isAggregate, lowerBound, withLowerBound, copyAggregate, prim, num, int,
+  type Unknown, type Derived, type Logical, type Value, type Aggregate,
+} from './values.js';
+export { conformsText } from './value-types.js';
 export { logical, not, and, or, xor, isTrue, violated } from './logic.js';
 export { eq, ne, same, notSame, lt, gt, le, ge, isIn, interval } from './compare.js';
-export { add, sub, mul, div, intDiv, mod, pow, neg, pos } from './arithmetic.js';
+export { add, sub, mul, div, intDiv, mod, pow, abs, neg, pos } from './arithmetic.js';
 export {
   sizeof, hiindex, loindex, exists, nvl, typeOf, typeIs, usedIn, query, aggregate,
-  abs, sqrt, sin, cos, tan, asin, acos, atan, exp, log, log2, log10, odd, blength, length,
+  sqrt, sin, cos, tan, asin, acos, atan, exp, log, log2, log10, odd, blength, length,
 } from './builtins.js';
-export { EvaluationError, resolve, attr, index, slice, construct, complex, typed, assign, assignArray, assignSet, caseSelector, setAttr, setIndex } from './access.js';
+export { EvaluationError, resolve, attr, index, slice, construct, complex, typed, aggregateResult, assign, assignArray, assignSet, caseSelector, setAttr, setIndex, withIndex } from './access.js';
 export { typeRuleRefinement, localRuleRefinement, uniqueItems, fromAuthoring, detachedModel, type RefinementContext } from './authoring.js';
 export { EntityInstance } from './instance.js';
 export { Model, dataStoreRecords, stepTextRecords, type RecordProvider, type StepRecordRef, type StepRecordSource } from './model.js';
