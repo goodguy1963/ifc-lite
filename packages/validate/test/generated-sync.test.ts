@@ -9,6 +9,12 @@ import { describe, expect, it } from 'vitest';
 
 // Check determinism independently of the checked-in copies during the migration (#29).
 const schemas = join(__dirname, '..', '..', 'codegen', 'schemas');
+const generated = join(__dirname, '..', 'src', 'generated');
+const releases = [
+  ['IFC2X3_TC1.exp', 'ifc2x3'],
+  ['IFC4_ADD2_TC1.exp', 'ifc4'],
+  ['IFC4X3.exp', 'ifc4x3'],
+] as const;
 
 describe('validator generation is deterministic and matches the checkout (#29)', () => {
   it('exposes the workspace generate command used by CI and publishing', () => {
@@ -16,16 +22,16 @@ describe('validator generation is deterministic and matches the checkout (#29)',
     expect(manifest).toMatchObject({ scripts: { generate: expect.stringMatching(/\S/) } });
   });
 
-  it.each([
-    ['IFC2X3_TC1.exp', 'ifc2x3'],
-    ['IFC4_ADD2_TC1.exp', 'ifc4'],
-    ['IFC4X3.exp', 'ifc4x3'],
-  ])('%s -> src/generated/%s (regenerate with `pnpm --filter @ifc-lite/validate generate`)', (schema, dir) => {
+  it('rejects obsolete releases and extra files at the output root', () => {
+    expect(readdirSync(generated).sort()).toEqual(releases.map(([, dir]) => dir).sort());
+  });
+
+  it.each(releases)('%s -> src/generated/%s (see README for clean regeneration)', (schema, dir) => {
     const source = readFileSync(join(schemas, schema), 'utf8').replace(/\r\n/g, '\n');
     const generate = () => generateValidators(source, { runtimeImport: '../../runtime/index.js' }).files;
     const files = generate();
     const again = generate();
-    const output = join(__dirname, '..', 'src', 'generated', dir);
+    const output = join(generated, dir);
     const names = Object.keys(files).sort();
     expect(Object.keys(again).sort()).toEqual(names);
     expect(readdirSync(output).sort()).toEqual(names);

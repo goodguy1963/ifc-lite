@@ -79,6 +79,23 @@ before the package build. CI compares two clean generations byte for byte,
 including the file list. The checkout must also match while upstream tracks
 `src/generated`.
 
+The generator writes current files in place. If a release or module was
+renamed or removed, move the old output outside the workspace first. This
+preserves local edits and lets Git show deletions alongside new files.
+Run these commands from the workspace root in Bash or Git Bash on Windows.
+
+```bash
+out=packages/validate/src/generated
+backup=$(mktemp -d) &&
+  mv "$out" "$backup/generated" &&
+  echo "Previous output saved in $backup/generated" &&
+  pnpm generate &&
+  git status --short --untracked-files=all -- "$out"
+```
+
+Review the changes before committing. If the output directory is already
+absent, run `pnpm generate` directly.
+
 ## Parity with ifcopenshell.validate
 
 The package test checks the committed report against cached IfcOpenShell findings. Local runs skip missing third-party models and report the skip. Run `pnpm fixtures` to fetch them. CI sets `IFC_LITE_REQUIRE_FIXTURES=1` so a missing model fails the check. To refresh the oracle, install `ifcopenshell==0.9.0.post1` and `pytest` in the Python environment used below. IfcOpenShell uses pytest to evaluate EXPRESS rules.
