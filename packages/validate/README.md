@@ -70,11 +70,14 @@ const result = IfcWall.safeParse({
 ## Regenerate
 
 ```bash
-pnpm --filter @ifc-lite/codegen build
-pnpm --filter @ifc-lite/validate generate
+pnpm generate
 ```
 
-`src/generated` is committed; a test fails when it drifts from the generator.
+Run this command from the workspace root to build the generator and write the
+three schema releases. The fork's CI and publish workflows generate validators
+before the package build. CI compares two clean generations byte for byte,
+including the file list. The checkout must also match while upstream tracks
+`src/generated`.
 
 ## Parity with ifcopenshell.validate
 
